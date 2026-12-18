@@ -31,6 +31,7 @@ function makeHarness(totalTokens = 9000) {
   const appends = []
   let total = totalTokens
   let commandCount = 0
+  const forkCalls = []
 
   const session = {
     id: 's1',
@@ -73,14 +74,20 @@ function makeHarness(totalTokens = 9000) {
   }
   let definition
   const ctx = {
-    get(key) { return key === 'tokenMeter' ? meter : undefined },
+    get(key) {
+      if (key === 'tokenMeter') return meter
+      if (key === 'sessionController') {
+        return { async fork(request) { forkCalls.push(request); return { sessionId: 's1-forked' } } }
+      }
+      return undefined
+    },
     effect(fn) { return fn() },
     on() { return () => {} },
     commands: { register(d) { definition = d; return () => {} } },
   }
   apply(ctx, { thresholdRatio: 0.8 })
   return {
-    definition, agent, appends, session, events,
+    definition, agent, appends, session, events, forkCalls,
     invoke: (rawInput) => {
       // The real command registry appends command/run before calling the handler.
       const commandId = `cmd-${++commandCount}`
@@ -115,7 +122,7 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
 
   // Text-level restore: replace the archived checkpoint with the original text.
   const checkpointSeq = h.session.surface.nodes[0]
-  const restored = await h.invoke(' restore 1')
+  const restored = await h.invoke(' restore 1 --text')
   assert.equal(restored.kind, 'success', restored.text)
   const last = h.appends[h.appends.length - 1]
   assert.equal(last.type, 'user/message')
@@ -123,6 +130,21 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   assert.match(last.data.content[0].text, /原用户\/助手文本拼回/)
   assert.match(last.data.content[0].text, /测试任务/)
   assert.match(last.data.content[0].text, /测试回答/)
+})
+
+test('restore 默认走 sessionController.fork，创建精确回滚分支而不改当前 surface', async () => {
+  const h = makeHarness(9000)
+  await h.invoke(' compact --force')
+  const startSeq = h.appends[0].seq
+  const surfaceBefore = [...h.session.surface.nodes]
+  const appendCount = h.appends.length
+  const result = await h.invoke(' restore 1')
+  assert.equal(result.kind, 'success', result.text)
+  assert.match(result.text, /精确回滚分支 s1-forked/)
+  assert.deepEqual(h.forkCalls, [{ sessionId: 's1', atSeq: startSeq - 2 }])
+  assert.deepEqual(h.session.surface.nodes, surfaceBefore)
+  assert.equal(h.appends.length, appendCount)
+  assert.equal(h.events.at(-1).type, 'command/run')
 })
 
 test('compact 在阈值未到且无 --force 时不写任何事件', async () => {

@@ -3,8 +3,8 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.4**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
-可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 是文本级恢复。
+当前版本 **v0.6.0-alpha.5**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ## 它真实实现了什么
 
@@ -22,7 +22,7 @@
 /redo-ledger importance <low|normal|high>
 /redo-ledger redo [反馈]
 /redo-ledger compact [--dry-run] [--force]
-/redo-ledger restore <阶段编号>
+/redo-ledger restore <阶段编号> [--text]
 ```
 
 典型流程：
@@ -89,15 +89,17 @@
 同一套 compaction 事件契约直接 append；`compaction/summary` 记录 provider/model/usage。
 所有被替换的原文仍在 append-only 日志中。
 
-### 文本级 restore
+### restore：精确回滚分支与文本回退
 
-`/redo-ledger restore <阶段编号>` 会找到该阶段**当前 surface 上的** compact-checkpoint，
-并用一条新的用户消息替换它；消息内容是该 checkpoint 的 `shadowedSeqs` 对应的原始
-user/assistant 文本拼成的记录（多次早段压缩后只恢复那一段，不重复拼接已保留的最新回答）。
+默认 `/redo-ledger restore <阶段编号>` 调用 DSH 的 `sessionController.fork`，从
+**compact 命令之前**的 seq 切出一个普通新会话分支：逐条消息、角色、工具输出、台账命令记录
+都精确保留，而当前会话不变。命令返回新分支的 `sessionId`，之后在会话列表打开它继续即可。
 
-- 真实测试中已把阶段 2 的 checkpoint（seq 130）替换回原始文本消息；
-- **不是逐条消息撤销**：原消息角色/顺序/工具输出不还原（工具输出也不在这份 transcript 里）；
-- 原 compaction 事件和摘要仍在 append-only 日志中。
+- 真实测试：对阶段 #1 调用后创建了 `session-34f1baa1-e306-4184-8fcd-55d5de04a39b`
+  （从 `compact --force` 命令之前切出，72 条事件，0 个 compaction 事件）。
+- `/redo-ledger restore <阶段编号> --text` 是回退方案：把当前 checkpoint 替换为一条
+  `shadowedSeqs` 对应的 user/assistant 文本消息（不还原角色/顺序/工具输出），当前会话立即变化。
+- fork 的精确分支需要 DSH 的 `sessionController` 服务；没有该服务或 fork 失败时自动退回文本级恢复并说明原因。
 
 **尚未实现：**
 
@@ -135,7 +137,7 @@ user/assistant 文本拼成的记录（多次早段压缩后只恢复那一段�
 
 ## 仍未完成（相对于完整 v0.6）
 
-逐条消息级撤销/恢复、完整的依赖与取代关系重要度判定、
+完整的依赖与取代关系重要度判定、
 Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
@@ -165,7 +167,7 @@ cmd /c npm test
 
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
 surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
-验证自定义 compaction 事务的顺序与字段。当前共 **27 项通过**。
+验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退。当前共 **29 项通过**。
 
 ## 与已有工作的关系
 

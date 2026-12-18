@@ -379,6 +379,34 @@ async function runRestore(ctx, invocation, state, action) {
   if (!found) {
     return fail(`redo-ledger restore: 没有找到阶段 #${stage.id}「${stage.name}」在当前 surface 上的归档 checkpoint（可能未压缩或已恢复）。`)
   }
+  let forkNotice = ''
+  if (action.textOnly !== true) {
+    const controller = getService(ctx, 'sessionController')
+    if (controller && typeof controller.fork === 'function') {
+      const start = events.find((event) => event.type === 'compaction/start'
+        && event.data?.compactionId === found.summary.data?.compactionId)
+      if (start && start.seq > 0) {
+        try {
+          let boundary = start.seq - 1
+          if (start.data?.sourceCommandId !== undefined) {
+            const command = events.find((event) => event.type === 'command/run'
+              && event.data?.commandId === start.data.sourceCommandId)
+            if (command && command.seq > 0) boundary = command.seq - 1
+          }
+          const forked = await controller.fork({ sessionId: session.id, atSeq: boundary })
+          if (forked?.sessionId) {
+            return success([
+              `redo-ledger restore: 已为阶段 #${stage.id}「${stage.name}」创建精确回滚分支 ${forked.sessionId}（文件级 fork，atSeq=${boundary}）。`,
+              '该分支保留压缩前的逐条消息、角色与工具输出；当前会话不变。请到会话列表打开这个新分支继续。',
+              `如果只需要把原文拼回当前会话，可用 /redo-ledger restore ${stage.id} --text。`,
+            ].join('\n'))
+          }
+        } catch (error) {
+          forkNotice = `（fork 恢复不可用，已退回文本级恢复：${messageOf(error)}）\n`
+        }
+      }
+    }
+  }
   const shadowedSeqs = found.summary.data?.shadowedSeqs
   const transcript = Array.isArray(shadowedSeqs) && shadowedSeqs.length > 0
     ? collectTranscriptForSeqs(events, shadowedSeqs)
@@ -402,7 +430,7 @@ async function runRestore(ctx, invocation, state, action) {
     surfaceOp: { op: 'replace', startSeq: found.checkpointSeq, endSeq: found.checkpointSeq },
     sourceEventSeqs: [found.checkpointSeq],
   })
-  return success(`redo-ledger restore: 已把阶段 #${stage.id}「${stage.name}」的原始文本拼回，替换了 checkpoint seq ${found.checkpointSeq}。这是文本级恢复，不是逐条消息撤销。`)
+  return success(`${forkNotice}redo-ledger restore: 已把阶段 #${stage.id}「${stage.name}」的原始文本拼回，替换了 checkpoint seq ${found.checkpointSeq}。这是文本级恢复，不是逐条消息撤销。`)
 }
 
 async function handleCommand(ctx, invocation, config) {

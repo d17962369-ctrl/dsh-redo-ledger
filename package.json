@@ -1,6 +1,6 @@
 {
   "name": "dsh-redo-ledger",
-  "version": "0.6.0-alpha.4",
+  "version": "0.6.0-alpha.5",
   "description": "Durable redo ledger for DeepSeek Harness: stage acceptance checks, rejected-attempt feedback and explicit redo prompts.",
   "license": "MIT",
   "type": "module",
