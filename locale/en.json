@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Redo ledger",
-    "description": "Host-only DSH command for stage acceptance checks, rejected-attempt feedback and explicit redo prompts. State is derived from /redo-ledger command records; v0.1 does not delete context."
+    "description": "Host-only DSH command for stage acceptance checks, rejected-attempt feedback and explicit redo prompts. v0.6 alpha adds old-stage alignment compaction, automatic pressure triggering and text-level restore."
   }
 }

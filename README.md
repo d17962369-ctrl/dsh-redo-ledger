@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.1**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.2**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 是文本级恢复。
 
 ## 它真实实现了什么
