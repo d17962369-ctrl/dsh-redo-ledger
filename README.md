@@ -158,11 +158,12 @@ dsh plugin --profile desktop add github:d17962369-ctrl/dsh-redo-ledger
 ## 测试
 
 ```powershell
-node test/ledger.test.mjs
+cmd /c npm test
 ```
 
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
-surface 范围、对齐 prompt，以及用模拟 Session 验证自定义 compaction 事务的顺序与字段。
+surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
+验证自定义 compaction 事务的顺序与字段。当前共 **27 项通过**。
 
 ## 与已有工作的关系
 

@@ -107,3 +107,17 @@ test('mechanical view is explicitly not semantic alignment', () => {
   assert.match(view, /第 1 次：原因一/)
   assert.match(view, /最后的答案/)
 })
+
+test('early-attempt prompt and mechanical view do not include the kept latest attempt or acceptance', () => {
+  const earlyStage = { ...stage(), attempts: stage().attempts.slice(0, 2), accepted: false, acceptedNote: null, checks: [] }
+  const prompt = buildAlignmentPrompt(earlyStage, 1, 'early transcript', { early: true })
+  assert.match(prompt, /较早废案归档器/)
+  assert.match(prompt, /最新一份尝试全文/)
+  assert.match(prompt, /不要编造“已验收成功方案”/)
+  assert.doesNotMatch(prompt, /验收清单：/)
+  const view = buildMechanicalView(earlyStage, '', { early: true })
+  assert.match(view, /较早废案归档/)
+  assert.match(view, /第 2 次：原因二/)
+  assert.doesNotMatch(view, /原因三/)
+  assert.doesNotMatch(view, /验收清单/)
+})
