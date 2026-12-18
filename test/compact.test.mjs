@@ -70,6 +70,7 @@ function makeHarness(totalTokens = 9000) {
   const ctx = {
     get(key) { return key === 'tokenMeter' ? meter : undefined },
     effect(fn) { return fn() },
+    on() { return () => {} },
     commands: { register(d) { definition = d; return () => {} } },
   }
   apply(ctx, { thresholdRatio: 0.8 })

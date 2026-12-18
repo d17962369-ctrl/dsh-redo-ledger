@@ -123,6 +123,7 @@ test('apply registers a command and redo calls agent.followup', async () => {
     effect(callback) {
       return callback()
     },
+    on() { return () => {} },
     commands: {
       register(input) {
         definition = input
@@ -163,6 +164,7 @@ test('a handler error result uses kind:error without following up', async () => 
   let definition
   apply({
     effect(callback) { return callback() },
+    on() { return () => {} },
     commands: { register(input) { definition = input; return () => {} } },
   })
   let followed = false

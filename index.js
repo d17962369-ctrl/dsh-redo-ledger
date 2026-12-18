@@ -116,10 +116,10 @@ function success(text) {
   return { kind: 'success', text }
 }
 
-async function runCompaction(ctx, invocation, state, action, config) {
+async function runCompaction(ctx, invocation, state, action, config, turn = null) {
   const agent = invocation.agent
   const session = agent.session
-  if (agent.status !== undefined && agent.status !== 'idle') {
+  if (turn === null && agent.status !== undefined && agent.status !== 'idle') {
     return fail('redo-ledger: 当前 agent 正在运行；等它空闲后再 /redo-ledger compact。')
   }
   const meter = getService(ctx, 'tokenMeter')
@@ -226,7 +226,7 @@ async function runCompaction(ctx, invocation, state, action, config) {
       compactionId,
       ...(invocation.commandId === undefined ? {} : { sourceCommandId: invocation.commandId }),
     }
-    const startData = { ...commonData, turn: null }
+    const startData = { ...commonData, turn }
     let started = false
     let closed = false
     try {
@@ -269,6 +269,42 @@ async function runCompaction(ctx, invocation, state, action, config) {
     `当前 totalTokens=${currentTokens}${threshold === null ? '' : `（阈值 ${threshold}）`}`,
     '原文仍在会话日志中；v0.6-alpha 的 restore 还没有实现。',
   ].join('\n'))
+}
+
+function autoThreshold(measure, window, config) {
+  const ratio = Number.isFinite(config?.thresholdRatio) ? config.thresholdRatio : DEFAULT_THRESHOLD_RATIO
+  return typeof window === 'number' ? Math.floor(window * ratio) : null
+}
+
+async function maybeAutoCompact(ctx, payload, config) {
+  if (config?.auto === false) return
+  const agent = payload.agent
+  const header = agent.session.header
+  // v0.6 is for the primary work session only, not subagents.
+  if (header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0) return
+
+  const events = await agent.session.readEvents()
+  const state = foldLedgerFromEvents(events)
+  if (orderCompressibleStages(state).length === 0) return
+  const meter = getService(ctx, 'tokenMeter')
+  if (!meter?.measure) return
+  const measure = meter.measure(agent.session)
+  let pressure = {}
+  try { pressure = meter.contextPressure?.(agent.session) ?? {} } catch { pressure = {} }
+  const window = pressure.contextWindow ?? agent.session.requestContext?.()?.contextWindow
+  const threshold = autoThreshold(measure, window, config)
+  if (threshold === null || measure.totalTokens <= threshold) return
+
+  const result = await runCompaction(
+    ctx,
+    { agent, signal: payload.signal, commandId: undefined },
+    state,
+    { dryRun: false, force: false },
+    config,
+    payload.turn,
+  )
+  if (!result.ok) ctx.logger?.warn?.(`redo-ledger: auto compact skipped: ${result.text}`)
+  else ctx.logger?.info?.(`redo-ledger: auto compact: ${result.text.split('\n').slice(0, 4).join(' / ')}`)
 }
 
 async function handleCommand(ctx, invocation, config) {
@@ -334,4 +370,13 @@ export function apply(ctx, config = {}) {
     },
     handler: (invocation) => handleCommand(ctx, invocation, config),
   }), 'redo-ledger command')
+
+  ctx.on('agent/pre-step', async (payload, next) => {
+    try {
+      await maybeAutoCompact(ctx, payload, config)
+    } catch (error) {
+      ctx.logger?.warn?.(`redo-ledger: auto compact failed: ${messageOf(error)}`)
+    }
+    return next()
+  })
 }

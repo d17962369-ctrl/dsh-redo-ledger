@@ -3,8 +3,8 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.1**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 的第一批真实功能
-是 `/redo-ledger compact`（**手动**触发旧阶段归档压缩）；自动压力触发、restore 等尚未完成。
+当前版本 **v0.6.0-alpha.1**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。restore 等仍未完成。
 
 ## 它真实实现了什么
 
@@ -51,7 +51,7 @@
 - `pin on/off` 记录“重点阶段”标记。**v0.1 只记录和显示，不会阻止 DSH 自带压缩。**
 - `redo` **不删除、不摘要、不替换**任何历史消息，也不自行生成“对齐视图”；它只是显式重做请求 + 台账卡片。这符合当前方案中“默认保留原文”的结论。
 
-### v0.6 alpha：手动阶段归档压缩
+### v0.6 alpha：阶段归档压缩（手动与自动）
 
 前提：有一个**已验收的旧阶段**，它在历史中有 >=3 次 `redo` 记录、没有 `pin`，并且不是当前阶段。
 
@@ -60,6 +60,10 @@
 /redo-ledger compact            只有超过阈值（默认 contextWindow 的 80%）才压
 /redo-ledger compact --force    无视阈值，手动压一个候选（用于验证）
 ```
+
+自动触发：插件在 `agent/pre-step` 检查 `tokenMeter.measure(session).totalTokens`；如果超过
+`contextWindow * thresholdRatio`（默认 0.8）并且存在合格旧阶段，就在进入该步前执行同一次压缩。
+`auto: false` 可关闭自动触发，`thresholdRatio` 是 cordis 配置项。
 
 执行时，插件会：
 
@@ -77,7 +81,6 @@
 
 **尚未实现：**
 
-- 没有自动 pre-step 压力触发——只有 `/redo-ledger compact` 手动入口；
 - 没有 `restore` 命令；
 - 一次替换整个旧阶段，尚未做到“只替换较早废案、保留最新废案全文”；
 - 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、阶段收口自动生成、后台生成、
@@ -93,10 +96,11 @@
 - 第 1 次：`25518 → 23290 tokens`，7 个 surface 节点替换为 1 条归档（LLM 视图生成失败时降级为 `mechanical`）。
 - 第 2 次：`24557 → 23631 tokens`，6 个 surface 节点替换为 1 条 `llm` 对齐视图（provider=deepseek-account, model=deepseek-flash）。
 - 会话日志出现完整的 `compaction/start → compaction/summary → user/message(compact-checkpoint) → compaction/end` 事务；原文仍保存在日志。
+- 自动触发实测：临时把 `thresholdRatio` 设为 0.01 后，在普通用户消息的 `agent/pre-step` 里触发第三次压缩（事务 seq 286–289，包含 31 个被遮蔽的 surface 节点）；之后恢复默认配置。
 
 修复过的真实缺陷：command/run 已包含当前命令时被重复应用；一次压缩后，系统提示刷新/旧摘要占高位 seq 导致 numeric seq 范围选错。当前实现排除系统消息和旧 checkpoint，并要求所选节点在 surface 中连续。
 
-这验证了**手动压缩链路真实可执行**；还没有做回答质量的盲评对照。
+这验证了**手动压缩与自动 pre-step 触发的链路真实可执行**；还没有做回答质量的盲评对照。
 
 ### 状态放在哪里
 
@@ -105,14 +109,14 @@
 
 - 配置、重启、恢复会话后仍在；
 - fork 出来的会话会继承已有台账；
-- 没有隐藏状态或后台 LLM 调用。
+- 除了对齐视图生成所需的模型调用（手动 compact 或自动 pre-step 触发），没有隐藏调用。
 
 实现入口在 [index.js](index.js)，台账规则在 [ledger.js](ledger.js)，v0.6 alpha
 选择/转录/提示在 [v06.js](v06.js)。
 
 ## 仍未完成（相对于完整 v0.6）
 
-自动压力触发、restore、逐废案粒度的“保留最新”、重要度引用分析、阶段收口自动生成、
+restore、逐废案粒度的“保留最新”、重要度引用分析、阶段收口自动生成、
 Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
