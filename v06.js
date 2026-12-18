@@ -34,6 +34,19 @@ export function stageSurfaceNodes(surfaceNodes, startSeq, endSeq) {
   return surfaceNodes.filter((seq) => seq >= startSeq && seq < endSeq)
 }
 
+/**
+ * After any prior compaction, the numeric seq window can also contain newer
+ * replacement nodes: a refreshed system prompt (seq > window but at the head
+ * of the surface) and a prior stage's compact-checkpoint. They are not part
+ * of the candidate stage and must not be selected as shadowed content.
+ */
+export function isStageContentEvent(event) {
+  if (!event) return false
+  if (event.type === 'system/message' || event.type === 'developer/message') return false
+  if (event.type === 'user/message' && event.data?.source?.kind === 'compact-checkpoint') return false
+  return true
+}
+
 export function nextStageStartSeq(state, stageId) {
   const index = state.stages.findIndex((stage) => stage.id === stageId)
   if (index < 0 || index + 1 >= state.stages.length) return undefined

@@ -4,6 +4,7 @@ import {
   buildAlignmentPrompt,
   buildMechanicalView,
   collectStageTranscript,
+  isStageContentEvent,
   nextStageStartSeq,
   orderCompressibleStages,
   stageSurfaceNodes,
@@ -57,6 +58,14 @@ test('surface 选择只包含该阶段在原 seq 范围中的节点', () => {
   const nodes = [1, 800, 20, 21, 30, 31, 900, 40]
   assert.deepEqual(stageSurfaceNodes(nodes, 20, 40), [20, 21, 30, 31])
   assert.deepEqual(stageSurfaceNodes(nodes, 20, 20), [])
+})
+
+test('之前的 system 刷新与 compact-checkpoint 摘要不算该阶段内容', () => {
+  assert.equal(isStageContentEvent({ type: 'system/message' }), false)
+  assert.equal(isStageContentEvent({ type: 'user/message', data: { source: { kind: 'compact-checkpoint' } } }), false)
+  assert.equal(isStageContentEvent({ type: 'user/message', data: { source: { kind: 'user' } } }), true)
+  assert.equal(isStageContentEvent({ type: 'assistant/message' }), true)
+  assert.equal(isStageContentEvent({ type: 'tool/result' }), true)
 })
 
 test('nextStageStartSeq uses the following stage boundary', () => {

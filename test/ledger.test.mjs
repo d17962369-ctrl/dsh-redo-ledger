@@ -154,6 +154,8 @@ test('apply registers a command and redo calls agent.followup', async () => {
   assert.equal(followed.role, 'user')
   assert.equal(followed.source.kind, 'user')
   assert.match(followed.content[0].text, /别再漏字段/)
+  assert.equal(followed.content[0].text.split('别再漏字段').length - 1, 1,
+    'the current command must be folded once, not twice')
   assert.match(result.text, /不会删除任何历史/)
 })
 

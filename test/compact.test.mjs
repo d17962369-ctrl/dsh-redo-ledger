@@ -75,7 +75,11 @@ function makeHarness(totalTokens = 9000) {
   apply(ctx, { thresholdRatio: 0.8 })
   return {
     definition, agent, appends, session, events,
-    invoke: (rawInput) => definition.handler({ rawInput, agent, commandId: 'cmd', signal: new AbortController().signal }),
+    invoke: (rawInput) => {
+      // The real command registry appends command/run before calling the handler.
+      events.push({ seq: 99, type: 'command/run', data: { name: 'redo-ledger', args: rawInput, commandId: 'cmd' } })
+      return definition.handler({ rawInput, agent, commandId: 'cmd', signal: new AbortController().signal })
+    },
   }
 }
 

@@ -9,11 +9,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { applyLedgerCommand, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
+import { applyCommandEvent, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
 import {
   buildAlignmentPrompt,
   buildMechanicalView,
   collectStageTranscript,
+  isStageContentEvent,
   nextStageStartSeq,
   orderCompressibleStages,
   stageSurfaceNodes,
@@ -67,7 +68,7 @@ async function generateView(ctx, agent, stage, stageIndex, transcript, signal) {
     provider: route.provider,
     model: route.model,
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-    maxTokens: 2200,
+    maxTokens: 6000,
     sessionId: agent.session.id,
     ...(signal ? { signal } : {}),
   })
@@ -165,15 +166,25 @@ async function runCompaction(ctx, invocation, state, action, config) {
     if (!action.force && threshold !== null && currentTokens <= threshold) break
     const endSeq = nextStageStartSeq(state, stage.id)
     if (!Number.isFinite(endSeq)) continue
-    const surface = stageSurfaceNodes(session.surface.nodes, stage.startSeq, endSeq)
+    const events = await session.readEvents()
+    const eventsBySeq = new Map(events.map((event) => [event.seq, event]))
+    const candidateSurface = stageSurfaceNodes(session.surface.nodes, stage.startSeq, endSeq)
+    const surface = candidateSurface.filter((seq) => isStageContentEvent(eventsBySeq.get(seq)))
     if (surface.length === 0) {
       log.push(`#${stage.id}: 未找到原 surface 范围（可能已压缩），跳过`)
+      continue
+    }
+    // After an earlier compaction the surface order contains a summary at the
+    // old position and a refreshed system message, so seq numbers alone are
+    // not positional anymore. Only replace a verified contiguous surface run.
+    const positions = surface.map((seq) => session.surface.nodes.indexOf(seq))
+    if (positions.some((position, index) => index > 0 && position !== positions[index - 1] + 1)) {
+      log.push(`#${stage.id}: 过滤后的节点在 surface 中不连续，拒绝替换（避免把系统或上一阶段摘要卷入）。`)
       continue
     }
     const before = measure
     const heuristicBySeq = new Map(before.nodes.map((node) => [node.seq, node.heuristicTokens]))
     const shadowedTokenCount = surface.reduce((sum, seq) => sum + (heuristicBySeq.get(seq) ?? 0), 0)
-    const events = await session.readEvents()
     const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
     const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
 
@@ -248,7 +259,7 @@ async function runCompaction(ctx, invocation, state, action, config) {
 
     const after = meter.measure(session)
     currentTokens = after.totalTokens
-    log.push(`#${stage.id}「${stage.name}」已压缩：${before.totalTokens} → ${after.totalTokens} tokens；原 ${surface.length} 个 surface 节点 → 1 条归档（${source}）。`)
+        log.push(`#${stage.id}「${stage.name}」已压缩：${before.totalTokens} → ${after.totalTokens} tokens；原 ${surface.length} 个 surface 节点 → 1 条归档（${source}）${source === 'mechanical' ? `；对齐视图未生成，原因：${view.warning}` : ''}。`)
   }
 
   if (log.length === 0) return success('redo-ledger compact: 没有可压缩的阶段。')
@@ -268,10 +279,21 @@ async function handleCommand(ctx, invocation, config) {
     return fail(`redo-ledger: 无法读取会话记录：${messageOf(error)}`)
   }
 
-  const state = foldLedgerFromEvents(events)
+  // command/run is appended before the handler is invoked. Fold the history
+  // before the current record, then apply the current record exactly once.
+  // (Applying it both through the fold and directly used to double every redo.)
+  const commandEvents = events.filter((event) =>
+    event?.type === 'command/run' && event.data?.name === 'redo-ledger')
+  const currentEvent = commandEvents.find((event) =>
+    invocation.commandId !== undefined && event.data?.commandId === invocation.commandId)
+    ?? commandEvents[commandEvents.length - 1]
+  const priorEvents = currentEvent === undefined
+    ? events
+    : events.filter((event) => event !== currentEvent)
+  const state = foldLedgerFromEvents(priorEvents)
   let result
   try {
-    result = applyLedgerCommand(state, invocation.rawInput)
+    result = applyCommandEvent(state, invocation.rawInput, currentEvent?.seq)
   } catch (error) {
     return fail(`redo-ledger: ${messageOf(error)}`)
   }

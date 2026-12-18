@@ -86,6 +86,18 @@
 
 详见 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
+### 真实会话 smoke test（2026-12-18）
+
+在 DSH 0.3.0-rc.3 的测试会话里，通过真实输入命令完成了：stage → check → 3 次 redo → tick → accept → stage 2 → compact --force。
+
+- 第 1 次：`25518 → 23290 tokens`，7 个 surface 节点替换为 1 条归档（LLM 视图生成失败时降级为 `mechanical`）。
+- 第 2 次：`24557 → 23631 tokens`，6 个 surface 节点替换为 1 条 `llm` 对齐视图（provider=deepseek-account, model=deepseek-flash）。
+- 会话日志出现完整的 `compaction/start → compaction/summary → user/message(compact-checkpoint) → compaction/end` 事务；原文仍保存在日志。
+
+修复过的真实缺陷：command/run 已包含当前命令时被重复应用；一次压缩后，系统提示刷新/旧摘要占高位 seq 导致 numeric seq 范围选错。当前实现排除系统消息和旧 checkpoint，并要求所选节点在 surface 中连续。
+
+这验证了**手动压缩链路真实可执行**；还没有做回答质量的盲评对照。
+
 ### 状态放在哪里
 
 不新建 Session 事件类型，不落额外 JSON，不写工作区文件。状态直接由本会话的

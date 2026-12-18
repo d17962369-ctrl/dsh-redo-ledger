@@ -232,6 +232,27 @@ export function applyLedgerCommand(state, rawInput) {
 }
 
 /**
+ * Apply one already-logged `/redo-ledger` command and attach its event
+ * boundary metadata. The command/run record is appended BEFORE its handler
+ * runs, so a handler must fold the log with the current record removed and
+ * then call this exactly once. This prevents the same command being applied
+ * twice (e.g. one redo incrementing attempts by two).
+ */
+export function applyCommandEvent(state, rawInput, eventSeq) {
+  const raw = String(rawInput ?? '')
+  const result = applyLedgerCommand(state, raw)
+  if (!result.ok) return result
+  const stage = activeStageOf(state)
+  if (stage !== null && stage.startSeq === undefined && eventSeq !== undefined) {
+    stage.startSeq = eventSeq
+  }
+  if (stage !== null && /^\s*accept(?:\s|$)/.test(raw) && eventSeq !== undefined) {
+    stage.acceptedSeq = eventSeq
+  }
+  return result
+}
+
+/**
  * Fold all `/redo-ledger` command/run args in a session log.
  * Other commands and event types are ignored.
  */
@@ -240,16 +261,7 @@ export function foldLedgerFromEvents(events) {
   for (const event of events) {
     if (event?.type !== 'command/run') continue
     if (event.data?.name !== COMMAND_NAME) continue
-    const raw = String(event.data.args ?? '')
-    const result = applyLedgerCommand(state, raw)
-    if (!result.ok) continue
-    const stage = activeStageOf(state)
-    if (stage !== null && stage.startSeq === undefined && event.seq !== undefined) {
-      stage.startSeq = event.seq
-    }
-    if (stage !== null && /^\s*accept(?:\s|$)/.test(raw) && event.seq !== undefined) {
-      stage.acceptedSeq = event.seq
-    }
+    applyCommandEvent(state, event.data.args ?? '', event.seq)
   }
   return state
 }
