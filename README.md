@@ -19,6 +19,7 @@
 /redo-ledger untick <序号>
 /redo-ledger accept [备注]
 /redo-ledger pin [on|off]
+/redo-ledger importance <low|normal|high>
 /redo-ledger redo [反馈]
 /redo-ledger compact [--dry-run] [--force]
 ```
@@ -48,7 +49,8 @@
 - `accept` 只有在**至少有一条验收项且全部已勾选**时才能通过。
 - `accept` 后阶段已验收；`stage <新名字>` 才能开始下一阶段。
 - `redo` 记录一次被用户否决的尝试（反馈可空），重置验收项的勾选状态，并向模型发送重做提示。
-- `pin on/off` 记录“重点阶段”标记。**v0.1 只记录和显示，不会阻止 DSH 自带压缩。**
+- `pin on/off` 记录“重点阶段”保护：pin 阶段不会进入本插件的自动/手动压缩候选；但不会阻止 DSH 自带 compaction。
+- `importance <low|normal|high>` 手动设置阶段重要度；压缩候选按 low → normal → high 排序，pin 仍是独立的硬保护。
 - `redo` **不删除、不摘要、不替换**任何历史消息，也不自行生成“对齐视图”；它只是显式重做请求 + 台账卡片。这符合当前方案中“默认保留原文”的结论。
 
 ### v0.6 alpha：阶段归档压缩（手动与自动）
@@ -75,6 +77,10 @@
 4. 用新归档替换**整个旧阶段的 surface 段**（不是只替换较早废案；当前 alpha 粒度如此）；
 5. 打印压缩前后 `totalTokens`，并标注 `(llm)` 或 `(mechanical)`。
 
+阶段收口：`accept` 成功且该阶段有 >=3 次废案时，会当场尝试生成并缓存对齐视图到
+`$DSH_HOME/redo-ledger/views/<session>/<stage>.json`。`compact` 优先读取该缓存；
+缓存缺失、损坏或 start/accepted 边界不匹配时重新生成。缓存是派生数据，不替代 command/run 台账。
+
 它**不调用** `ctx.compaction.compactRegion` 的自动摘要（它不能注入自定义视图），而是遵守
 同一套 compaction 事件契约直接 append；`compaction/summary` 记录 provider/model/usage。
 所有被替换的原文仍在 append-only 日志中。
@@ -83,8 +89,8 @@
 
 - 没有 `restore` 命令；
 - 一次替换整个旧阶段，尚未做到“只替换较早废案、保留最新废案全文”；
-- 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、阶段收口自动生成、后台生成、
-  context 预算和官方 compaction 的完整协调都未完成；
+- 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、
+  官方 compaction 的完整协调都未完成；
 - 机械归档不是语义槽位对齐，只能作为无 LLM 时的 fallback。
 
 详见 [V0.6-SPEC.md](V0.6-SPEC.md)。
@@ -104,8 +110,9 @@
 
 ### 状态放在哪里
 
-不新建 Session 事件类型，不落额外 JSON，不写工作区文件。状态直接由本会话的
-`command/run` 记录折叠出来，因此：
+不新建 Session 事件类型，不写工作区文件。台账状态直接由本会话的
+`command/run` 记录折叠出来；对齐视图另存为 `$DSH_HOME/redo-ledger/views/` 下的派生缓存
+（丢失可重建）。因此：
 
 - 配置、重启、恢复会话后仍在；
 - fork 出来的会话会继承已有台账；
@@ -116,7 +123,7 @@
 
 ## 仍未完成（相对于完整 v0.6）
 
-restore、逐废案粒度的“保留最新”、重要度引用分析、阶段收口自动生成、
+restore、逐废案粒度的“保留最新”、重要度引用分析、
 Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 

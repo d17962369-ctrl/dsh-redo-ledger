@@ -64,18 +64,30 @@ test('redo records feedback, resets ticks, and reopens an accepted stage', () =>
   assert.match(renderStatus(state), /第 2 次：.*没有填写反馈/)
 })
 
-test('pin toggles and is shown as only a recorded mark', () => {
+test('pin toggles and marks the stage as protected from compaction', () => {
   const state = createLedgerState()
   const on = run(state, 'pin on')
   assert.equal(on.ok, true)
   assert.equal(activeStageOf(state).pinned, true)
-  assert.match(on.output, /v0\.1 只记录和展示标记/)
+  assert.match(on.output, /不会成为本插件的压缩候选/)
 
   run(state, 'pin')
   assert.equal(activeStageOf(state).pinned, false)
   run(state, 'pin off')
   assert.equal(activeStageOf(state).pinned, false)
   assert.equal(run(state, 'pin maybe').ok, false)
+})
+
+test('importance can be set and rejects unknown values', () => {
+  const state = createLedgerState()
+  run(state, 'stage 设计')
+  assert.equal(activeStageOf(state).importance, 'normal')
+  assert.equal(run(state, 'importance low').ok, true)
+  assert.equal(activeStageOf(state).importance, 'low')
+  assert.equal(run(state, 'importance high').ok, true)
+  assert.equal(activeStageOf(state).importance, 'high')
+  assert.equal(run(state, 'importance unimportant').ok, false)
+  assert.equal(activeStageOf(state).importance, 'high')
 })
 
 test('invalid inputs leave the state unchanged', () => {

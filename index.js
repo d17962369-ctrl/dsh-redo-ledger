@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { applyCommandEvent, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
+import { activeStageOf, applyCommandEvent, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
 import {
   buildAlignmentPrompt,
   buildMechanicalView,
@@ -19,6 +19,7 @@ import {
   orderCompressibleStages,
   stageSurfaceNodes,
 } from './v06.js'
+import { defaultViewRoot, loadAlignmentView, saveAlignmentView } from './view-cache.js'
 
 export const name = 'redo-ledger'
 export const inject = ['commands']
@@ -188,20 +189,38 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
     const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
 
+    const cacheRoot = defaultViewRoot()
+    const cacheKey = {
+      sessionId: session.id,
+      stageId: stage.id,
+      stageName: stage.name,
+      startSeq: stage.startSeq,
+      acceptedSeq: stage.acceptedSeq,
+    }
+    const cached = await loadAlignmentView(cacheRoot, session.id, stage.id, {
+      startSeq: stage.startSeq,
+      acceptedSeq: stage.acceptedSeq,
+    })
     let view
     let source = 'llm'
-    try {
-      if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
-      view = await generateView(ctx, agent, stage, stageNumber, transcript, invocation.signal)
-    } catch (error) {
-      // The mechanical archive is explicit about not being a semantic alignment.
-      source = 'mechanical'
-      view = {
-        text: buildMechanicalView(stage, ''),
-        provider: 'redo-ledger/mechanical',
-        model: 'none',
-        usage: undefined,
-        warning: messageOf(error),
+    if (cached !== null) {
+      view = { text: cached.text, provider: cached.provider, model: cached.model, usage: cached.usage }
+      source = 'llm-cache'
+    } else {
+      try {
+        if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
+        view = await generateView(ctx, agent, stage, stageNumber, transcript, invocation.signal)
+        await saveAlignmentView(cacheRoot, { ...cacheKey, ...view })
+      } catch (error) {
+        // The mechanical archive is explicit about not being a semantic alignment.
+        source = 'mechanical'
+        view = {
+          text: buildMechanicalView(stage, ''),
+          provider: 'redo-ledger/mechanical',
+          model: 'none',
+          usage: undefined,
+          warning: messageOf(error),
+        }
       }
     }
 
@@ -357,6 +376,38 @@ async function handleCommand(ctx, invocation, config) {
     }
   }
 
+  if (
+    /^\s*accept(?:\s|$)/.test(invocation.rawInput ?? '')
+    && currentEvent !== undefined
+  ) {
+    const stage = activeStageOf(state)
+    if (stage?.accepted && stage.acceptedSeq === currentEvent.seq && stage.attempts.length >= 3) {
+      const cacheRoot = defaultViewRoot()
+      const saved = await loadAlignmentView(cacheRoot, invocation.agent.session.id, stage.id, {
+        startSeq: stage.startSeq,
+        acceptedSeq: stage.acceptedSeq,
+      })
+      if (saved) return success(`${result.output}\n阶段收口：对齐视图已有缓存。`)
+      try {
+        const transcript = collectStageTranscript(events, stage.startSeq, stage.acceptedSeq)
+        if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
+        const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
+        const view = await generateView(ctx, invocation.agent, stage, stageNumber, transcript, invocation.signal)
+        await saveAlignmentView(cacheRoot, {
+          sessionId: invocation.agent.session.id,
+          stageId: stage.id,
+          stageName: stage.name,
+          startSeq: stage.startSeq,
+          acceptedSeq: stage.acceptedSeq,
+          ...view,
+        })
+        return success(`${result.output}\n阶段收口：已预生成并缓存对齐视图（${view.provider}/${view.model}）。`)
+      } catch (error) {
+        return success(`${result.output}\n阶段收口：对齐视图预生成失败，compact 时会重试：${messageOf(error)}`)
+      }
+    }
+  }
+
   return success(result.output)
 }
 
@@ -366,7 +417,7 @@ export function apply(ctx, config = {}) {
     name: 'redo-ledger',
     description: '记录阶段验收清单、废案反馈和重点标记；redo 时发送显式重做提示，compact 时做 v0.6 阶段归档压缩',
     input: {
-      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|redo [反馈]|compact [--dry-run] [--force]]',
+      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|importance <low|normal|high>|redo [反馈]|compact [--dry-run] [--force]]',
     },
     handler: (invocation) => handleCommand(ctx, invocation, config),
   }), 'redo-ledger command')

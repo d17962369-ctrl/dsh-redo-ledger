@@ -17,7 +17,8 @@ export const HELP_TEXT = [
   '/redo-ledger tick <序号>             勾选验收项',
   '/redo-ledger untick <序号>           取消勾选',
   '/redo-ledger accept [备注]           验收通过（需要清单全部已勾选）',
-  '/redo-ledger pin [on|off]            标记/取消当前阶段为重点（仅记录）',
+  '/redo-ledger pin [on|off]            标记/取消当前阶段为重点（不参与自动/手动压缩）',
+  '/redo-ledger importance <low|normal|high>  设置当前阶段的重要度（用于压缩顺序）',
   '/redo-ledger redo [反馈]             记录一次作废尝试，并发送重做提示',
   '/redo-ledger compact [--dry-run] [--force]  对历史阶段做一次压缩检查（v0.6 alpha）',
   '/redo-ledger help                    显示本说明',
@@ -45,6 +46,7 @@ function startStage(state, name) {
     id: state.nextStageId++,
     name,
     pinned: false,
+    importance: 'normal',
     accepted: false,
     acceptedNote: null,
     checks: [],
@@ -99,6 +101,7 @@ export function renderStatus(state) {
     const current = stage.id === state.activeId ? '▶' : ' '
     lines.push(
       `${current} #${stage.id} ${stage.name} · ${stage.accepted ? '已验收' : '未验收'}`
+      + ` · 重要度 ${stage.importance ?? 'high'}`
       + `${stage.pinned ? ' · ★重点' : ''} · 废案 ${stage.attempts.length} · 清单 ${done}/${stage.checks.length}`,
     )
   }
@@ -196,7 +199,17 @@ export function applyLedgerCommand(state, rawInput) {
       else return fail('用法：/redo-ledger pin [on|off]')
       stage.pinned = next
       return ok(`阶段 #${stage.id}「${stage.name}」${next ? '已标记为 ★重点' : '已取消重点标记'}。`
-        + '（v0.1 只记录和展示标记，不自动阻止压缩。）')
+        + '（pin 阶段不会成为本插件的压缩候选。）')
+    }
+
+    case 'importance': {
+      const stage = ensureActive(state)
+      const value = argumentLine.toLowerCase()
+      if (!['low', 'normal', 'high'].includes(value)) {
+        return fail('用法：/redo-ledger importance <low|normal|high>')
+      }
+      stage.importance = value
+      return ok(`阶段 #${stage.id}「${stage.name}」的重要度已设为 ${value}。压缩候选会按 low → normal → high 排序；pin 仍是独立硬保护。`)
     }
 
     case 'redo': {

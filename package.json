@@ -14,6 +14,7 @@
     "index.js",
     "ledger.js",
     "v06.js",
+    "view-cache.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -23,7 +24,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/ledger.test.mjs && node test/v06.test.mjs && node test/compact.test.mjs"
+    "test": "node test/ledger.test.mjs && node test/v06.test.mjs && node test/compact.test.mjs && node test/view-cache.test.mjs && node test/accept-view.test.mjs"
   },
   "engines": {
     "dsh": "^0.3.0-rc.3"
