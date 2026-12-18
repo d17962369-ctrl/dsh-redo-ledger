@@ -4,7 +4,7 @@
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
 当前版本 **v0.6.0-alpha.1**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
-可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。restore 等仍未完成。
+可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 是文本级恢复。
 
 ## 它真实实现了什么
 
@@ -22,6 +22,7 @@
 /redo-ledger importance <low|normal|high>
 /redo-ledger redo [反馈]
 /redo-ledger compact [--dry-run] [--force]
+/redo-ledger restore <阶段编号>
 ```
 
 典型流程：
@@ -85,9 +86,17 @@
 同一套 compaction 事件契约直接 append；`compaction/summary` 记录 provider/model/usage。
 所有被替换的原文仍在 append-only 日志中。
 
+### 文本级 restore
+
+`/redo-ledger restore <阶段编号>` 会找到该阶段**当前 surface 上的** compact-checkpoint，
+并用一条新的用户消息替换它；消息内容是该阶段原始 user/assistant 文本重新拼成的记录。
+
+- 真实测试中已把阶段 2 的 checkpoint（seq 130）替换回原始文本消息；
+- **不是逐条消息撤销**：原消息角色/顺序/工具输出不还原（工具输出也不在这份 transcript 里）；
+- 原 compaction 事件和摘要仍在 append-only 日志中。
+
 **尚未实现：**
 
-- 没有 `restore` 命令；
 - 一次替换整个旧阶段，尚未做到“只替换较早废案、保留最新废案全文”；
 - 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、
   官方 compaction 的完整协调都未完成；
@@ -123,7 +132,7 @@
 
 ## 仍未完成（相对于完整 v0.6）
 
-restore、逐废案粒度的“保留最新”、重要度引用分析、
+逐条消息级撤销/恢复、逐废案粒度的“保留最新”、重要度引用分析、
 Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 

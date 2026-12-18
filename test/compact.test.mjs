@@ -22,10 +22,14 @@ function commandsForOneCompleteStage() {
 function makeHarness(totalTokens = 9000) {
   let nextSeq = 100
   const events = commandsForOneCompleteStage()
+  // Text messages used by restore's transcript reconstruction.
+  events.push({ seq: 2.5, type: 'user/message', data: { content: [{ type: 'text', text: '测试任务' }] } })
+  events.push({ seq: 4.5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '测试回答' }] } } })
   let surface = [2, 3, 4]
   const weights = new Map([[2, 1000], [3, 1000], [4, 1000]])
   const appends = []
   let total = totalTokens
+  let commandCount = 0
 
   const session = {
     id: 's1',
@@ -78,8 +82,9 @@ function makeHarness(totalTokens = 9000) {
     definition, agent, appends, session, events,
     invoke: (rawInput) => {
       // The real command registry appends command/run before calling the handler.
-      events.push({ seq: 99, type: 'command/run', data: { name: 'redo-ledger', args: rawInput, commandId: 'cmd' } })
-      return definition.handler({ rawInput, agent, commandId: 'cmd', signal: new AbortController().signal })
+      const commandId = `cmd-${++commandCount}`
+      events.push({ seq: 99, type: 'command/run', data: { name: 'redo-ledger', args: rawInput, commandId } })
+      return definition.handler({ rawInput, agent, commandId, signal: new AbortController().signal })
     },
   }
 }
@@ -106,6 +111,17 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   assert.equal(h.session.surface.nodes.length, 1)
   assert.match(result.text, /9000 → 500/) // before total is harness total, after is 500
   assert.match(result.text, /mechanical/)
+
+  // Text-level restore: replace the archived checkpoint with the original text.
+  const checkpointSeq = h.session.surface.nodes[0]
+  const restored = await h.invoke(' restore 1')
+  assert.equal(restored.kind, 'success', restored.text)
+  const last = h.appends[h.appends.length - 1]
+  assert.equal(last.type, 'user/message')
+  assert.deepEqual(last.opts.surfaceOp, { op: 'replace', startSeq: checkpointSeq, endSeq: checkpointSeq })
+  assert.match(last.data.content[0].text, /原始的用户\/助手文本拼回/)
+  assert.match(last.data.content[0].text, /测试任务/)
+  assert.match(last.data.content[0].text, /测试回答/)
 })
 
 test('compact 在阈值未到且无 --force 时不写任何事件', async () => {

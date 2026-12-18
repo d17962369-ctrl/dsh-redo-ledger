@@ -21,6 +21,7 @@ export const HELP_TEXT = [
   '/redo-ledger importance <low|normal|high>  设置当前阶段的重要度（用于压缩顺序）',
   '/redo-ledger redo [反馈]             记录一次作废尝试，并发送重做提示',
   '/redo-ledger compact [--dry-run] [--force]  对历史阶段做一次压缩检查（v0.6 alpha）',
+  '/redo-ledger restore <阶段编号>       取消该旧阶段压缩，把原对话文本拼回（尽力而为）',
   '/redo-ledger help                    显示本说明',
   '',
   'redo 不会删除上下文；它只记录台账并发送一个显式重做提示。',
@@ -238,6 +239,12 @@ export function applyLedgerCommand(state, rawInput) {
           force: /\s--force(?:\s|$)/.test(` ${argumentLine} `),
         },
       })
+
+    case 'restore': {
+      const stageId = parseIndex(argument)
+      if (stageId === null) return fail('用法：/redo-ledger restore <阶段编号>')
+      return ok(`restore 请求已接收：阶段 #${stageId}。`, { action: { type: 'restore', stageId } })
+    }
 
     default:
       return fail(`未知子命令：${verb}\n\n${HELP_TEXT}`)

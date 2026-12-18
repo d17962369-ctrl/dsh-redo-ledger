@@ -326,6 +326,63 @@ async function maybeAutoCompact(ctx, payload, config) {
   else ctx.logger?.info?.(`redo-ledger: auto compact: ${result.text.split('\n').slice(0, 4).join(' / ')}`)
 }
 
+function findCurrentStageCheckpoint(events, session, stage) {
+  const surface = new Set(session.surface.nodes)
+  const summaries = events.filter((event) => event.type === 'compaction/summary')
+  let found = null
+  for (const event of events) {
+    if (event.type !== 'user/message' || event.data?.source?.kind !== 'compact-checkpoint') continue
+    if (!surface.has(event.seq)) continue
+    const summary = summaries.find((item) => item.data?.compactionId === event.data.source.compactionId)
+    if (!summary) continue
+    const text = (summary.data.summary ?? [])
+      .filter((block) => block?.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    if (text.includes(`#${stage.id}「${stage.name}」`)) found = { checkpointSeq: event.seq, summary }
+  }
+  return found
+}
+
+async function runRestore(ctx, invocation, state, action) {
+  const agent = invocation.agent
+  const session = agent.session
+  if (agent.status !== undefined && agent.status !== 'idle') {
+    return fail('redo-ledger restore: 当前 agent 正在运行；等它空闲后再执行。')
+  }
+  const stage = state.stages.find((item) => item.id === action.stageId)
+  if (!stage) return fail(`redo-ledger restore: 阶段 #${action.stageId} 不存在。`)
+  if (!stage.accepted) return fail(`redo-ledger restore: 阶段 #${action.stageId} 尚未验收，不能恢复。`)
+
+  const events = await session.readEvents()
+  const found = findCurrentStageCheckpoint(events, session, stage)
+  if (!found) {
+    return fail(`redo-ledger restore: 没有找到阶段 #${stage.id}「${stage.name}」在当前 surface 上的归档 checkpoint（可能未压缩或已恢复）。`)
+  }
+  const endSeq = nextStageStartSeq(state, stage.id) ?? stage.acceptedSeq
+  const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
+  if (!transcript.trim()) return fail('redo-ledger restore: 原始阶段的文本记录为空。')
+
+  const restoreText = [
+    `[redo-ledger restore] 用户要求取消阶段 #${stage.id}「${stage.name}」的压缩。`,
+    '下面把该阶段原始的用户/助手文本拼回成一条消息；这不是原始消息序列的逐条恢复，工具输出等未包含在内。',
+    '归档摘要仍留在 append-only 日志中；本消息替换当前 surface 上的那个 checkpoint。',
+    '',
+    transcript,
+  ].join('\n')
+  const restoreMessage = {
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: restoreText }],
+    source: { kind: 'user' },
+  }
+  session.append('user/message', restoreMessage, {
+    surfaceOp: { op: 'replace', startSeq: found.checkpointSeq, endSeq: found.checkpointSeq },
+    sourceEventSeqs: [found.checkpointSeq],
+  })
+  return success(`redo-ledger restore: 已把阶段 #${stage.id}「${stage.name}」的原始文本拼回，替换了 checkpoint seq ${found.checkpointSeq}。这是文本级恢复，不是逐条消息撤销。`)
+}
+
 async function handleCommand(ctx, invocation, config) {
   let events
   try {
@@ -376,6 +433,14 @@ async function handleCommand(ctx, invocation, config) {
     }
   }
 
+  if (result.action?.type === 'restore') {
+    try {
+      return await runRestore(ctx, invocation, state, result.action)
+    } catch (error) {
+      return fail(`redo-ledger restore: ${messageOf(error)}`)
+    }
+  }
+
   if (
     /^\s*accept(?:\s|$)/.test(invocation.rawInput ?? '')
     && currentEvent !== undefined
@@ -417,7 +482,7 @@ export function apply(ctx, config = {}) {
     name: 'redo-ledger',
     description: '记录阶段验收清单、废案反馈和重点标记；redo 时发送显式重做提示，compact 时做 v0.6 阶段归档压缩',
     input: {
-      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|importance <low|normal|high>|redo [反馈]|compact [--dry-run] [--force]]',
+      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|importance <low|normal|high>|redo [反馈]|compact [--dry-run] [--force]|restore <阶段编号>]',
     },
     handler: (invocation) => handleCommand(ctx, invocation, config),
   }), 'redo-ledger command')
