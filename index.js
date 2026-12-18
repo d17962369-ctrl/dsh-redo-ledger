@@ -1,16 +1,28 @@
 /**
- * dsh-redo-ledger — a host-only DSH command plugin for explicit redo bookkeeping.
+ * dsh-redo-ledger v0.6-alpha host plugin.
  *
- * The command is intentionally not a compactor: it records stage checks,
- * rejected attempts and a user-controlled pin flag from command/run records,
- * and sends a model-visible redo follow-up when the user asks for one.
+ * v0.1: ledger + checklist + redo prompt.
+ * v0.6-alpha: a closed old stage with >=3 attempts can be compressed by a
+ * custom DSH compaction transaction into an aligned stage archive. The
+ * original log stays in place. This is deliberately command-driven
+ * (`/redo-ledger compact`); automatic pre-step triggering is not enabled yet.
  */
 
 import { randomUUID } from 'node:crypto'
 import { applyLedgerCommand, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
+import {
+  buildAlignmentPrompt,
+  buildMechanicalView,
+  collectStageTranscript,
+  nextStageStartSeq,
+  orderCompressibleStages,
+  stageSurfaceNodes,
+} from './v06.js'
 
 export const name = 'redo-ledger'
 export const inject = ['commands']
+
+const DEFAULT_THRESHOLD_RATIO = 0.80
 
 function makeUserMessage(text) {
   return {
@@ -21,51 +33,283 @@ function makeUserMessage(text) {
   }
 }
 
-async function handleCommand(invocation) {
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function getService(ctx, key) {
+  try {
+    return ctx.get?.(key)
+  } catch {
+    return undefined
+  }
+}
+
+function resolveRoute(agent) {
+  const context = agent.session.requestContext?.()
+  if (context?.provider && context?.model) return { provider: context.provider, model: context.model }
+  const options = agent.options
+  if (options?.provider && options?.model) return { provider: options.provider, model: options.model }
+  const header = agent.session.requestHeader?.()
+  const config = header?.header?.config
+  if (config?.provider && config?.model) return { provider: config.provider, model: config.model }
+  return null
+}
+
+async function generateView(ctx, agent, stage, stageIndex, transcript, signal) {
+  const llm = getService(ctx, 'llm')
+  if (!llm?.stream) throw new Error('宿主没有可用的 llm 服务，无法生成对齐视图')
+  const route = resolveRoute(agent)
+  if (!route) throw new Error('当前会话还没有可用的 provider/model 路由，不能生成对齐视图')
+
+  const prompt = buildAlignmentPrompt(stage, stageIndex, transcript)
+  const chunks = llm.stream({
+    provider: route.provider,
+    model: route.model,
+    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    maxTokens: 2200,
+    sessionId: agent.session.id,
+    ...(signal ? { signal } : {}),
+  })
+
+  let text = ''
+  let usage
+  let finish
+  for await (const chunk of chunks) {
+    if (chunk.type === 'text-delta') text += chunk.text
+    else if (chunk.type === 'usage') usage = chunk.usage
+    else if (chunk.type === 'finish') finish = chunk.reason
+  }
+  if (finish && (finish.kind === 'error' || finish.kind === 'aborted' || finish.kind === 'max-tokens')) {
+    const detail = finish.kind === 'max-tokens' ? '达到输出上限' : finish.failure?.message
+    throw new Error(`对齐视图生成未完成：${detail || finish.kind}`)
+  }
+  if (!text.trim()) throw new Error('对齐视图生成器没有返回文本')
+  return {
+    text: `## 阶段对齐视图 #${stage.id}「${stage.name}」\n\n${text.trim()}`,
+    provider: route.provider,
+    model: route.model,
+    usage,
+  }
+}
+
+function buildArchiveMessage(stage, view) {
+  const preamble = [
+    'This is a redo-ledger v0.6 stage archive. It replaces a closed old stage\'s earlier context.',
+    'The original session log is preserved and this node is derived from that stage only.',
+    'Treat unverified differences as unjudged, not as errors. Continue with the messages after this checkpoint.',
+  ].join(' ')
+  return {
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: `${preamble}\n\n${view}` }],
+    source: { kind: 'compact-checkpoint', compactionId: randomUUID() },
+  }
+}
+
+function fail(text) {
+  return { kind: 'error', text }
+}
+
+function success(text) {
+  return { kind: 'success', text }
+}
+
+async function runCompaction(ctx, invocation, state, action, config) {
+  const agent = invocation.agent
+  const session = agent.session
+  if (agent.status !== undefined && agent.status !== 'idle') {
+    return fail('redo-ledger: 当前 agent 正在运行；等它空闲后再 /redo-ledger compact。')
+  }
+  const meter = getService(ctx, 'tokenMeter')
+  if (!meter?.measure) {
+    return fail('redo-ledger: 当前 profile 没有 tokenMeter 服务，无法测量上下文压力。')
+  }
+
+  let measure = meter.measure(session)
+  let pressure = {}
+  try { pressure = meter.contextPressure?.(session) ?? {} } catch { pressure = {} }
+  const window = pressure.contextWindow ?? session.requestContext?.()?.contextWindow
+  const ratio = Number.isFinite(config?.thresholdRatio) ? config.thresholdRatio : DEFAULT_THRESHOLD_RATIO
+  const threshold = typeof window === 'number' ? Math.floor(window * ratio) : null
+  const candidates = orderCompressibleStages(state)
+
+  if (action.dryRun) {
+    const lines = [
+      'redo-ledger compact · dry-run',
+      `totalTokens=${measure.totalTokens}, surfaceTokens=${measure.surfaceTokens}, contextWindow=${window ?? '未知'}, threshold=${threshold ?? '未知'}`,
+      `候选阶段（<=2废案、pin、未验收、当前阶段不进入）：${candidates.length ? '' : '（无）'}`,
+    ]
+    for (const stage of candidates) {
+      lines.push(`  #${stage.id}「${stage.name}」 attempts=${stage.attempts.length} importance=${stage._importance}`)
+    }
+    return success(lines.join('\n'))
+  }
+
+  if (!action.force) {
+    if (threshold === null) {
+      return success('redo-ledger compact: 尚无 contextWindow，不能判断压力；可用 --force 手动压缩。')
+    }
+    if (measure.totalTokens <= threshold) {
+      return success(`redo-ledger compact: 压力未到阈值（${measure.totalTokens}/${window}，阈值 ${threshold}），不压缩。`)
+    }
+  }
+
+  if (candidates.length === 0) {
+    return success('redo-ledger compact: 没有符合条件的旧阶段（需已验收、>=3 次废案、非重点、不在当前阶段）。')
+  }
+
+  const log = []
+  let currentTokens = measure.totalTokens
+  for (const stage of candidates) {
+    if (!action.force && threshold !== null && currentTokens <= threshold) break
+    const endSeq = nextStageStartSeq(state, stage.id)
+    if (!Number.isFinite(endSeq)) continue
+    const surface = stageSurfaceNodes(session.surface.nodes, stage.startSeq, endSeq)
+    if (surface.length === 0) {
+      log.push(`#${stage.id}: 未找到原 surface 范围（可能已压缩），跳过`)
+      continue
+    }
+    const before = measure
+    const heuristicBySeq = new Map(before.nodes.map((node) => [node.seq, node.heuristicTokens]))
+    const shadowedTokenCount = surface.reduce((sum, seq) => sum + (heuristicBySeq.get(seq) ?? 0), 0)
+    const events = await session.readEvents()
+    const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
+    const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
+
+    let view
+    let source = 'llm'
+    try {
+      if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
+      view = await generateView(ctx, agent, stage, stageNumber, transcript, invocation.signal)
+    } catch (error) {
+      // The mechanical archive is explicit about not being a semantic alignment.
+      source = 'mechanical'
+      view = {
+        text: buildMechanicalView(stage, ''),
+        provider: 'redo-ledger/mechanical',
+        model: 'none',
+        usage: undefined,
+        warning: messageOf(error),
+      }
+    }
+
+    const checkpoint = buildArchiveMessage(stage, view.text)
+    const compactionId = checkpoint.source.compactionId
+    checkpoint.source = {
+      kind: 'compact-checkpoint',
+      compactionId,
+      ...(invocation.commandId === undefined ? {} : { sourceCommandId: invocation.commandId }),
+    }
+    if (meter.estimateMessage) {
+      const estimatedAfter = meter.estimateMessage(checkpoint)
+      if (estimatedAfter >= shadowedTokenCount) {
+        log.push(`#${stage.id}: 归档约 ${estimatedAfter} tokens >= 原文 ${shadowedTokenCount} tokens，未替换${source === 'mechanical' ? `（${view.warning}）` : ''}`)
+        continue
+      }
+    }
+
+    const start = surface[0]
+    const end = surface[surface.length - 1]
+    const commonData = {
+      compactionId,
+      ...(invocation.commandId === undefined ? {} : { sourceCommandId: invocation.commandId }),
+    }
+    const startData = { ...commonData, turn: null }
+    let started = false
+    let closed = false
+    try {
+      const startEvent = session.append('compaction/start', startData)
+      started = true
+      const summaryBlocks = [{ type: 'text', text: view.text }]
+      const summaryEvent = session.append('compaction/summary', {
+        ...commonData,
+        summary: summaryBlocks,
+        ...(source === 'llm' ? { rawOutput: summaryBlocks, llmStreamCall: true } : {}),
+        shadowedRange: { start, end },
+        shadowedSeqs: [...surface],
+        shadowedTokenCount,
+        provider: view.provider,
+        model: view.model,
+        ...(view.usage === undefined ? {} : { usage: view.usage }),
+      })
+      session.append('user/message', checkpoint, {
+        surfaceOp: { op: 'replace', startSeq: start, endSeq: end },
+        sourceEventSeqs: [startEvent.seq, summaryEvent.seq, ...surface],
+      })
+      session.append('compaction/end', startData)
+      closed = true
+    } catch (error) {
+      if (started && !closed) {
+        try { session.append('compaction/end', { ...startData, error: messageOf(error) }) } catch {}
+      }
+      return fail(`redo-ledger: 阶段 #${stage.id} 替换失败：${messageOf(error)}`)
+    }
+
+    const after = meter.measure(session)
+    currentTokens = after.totalTokens
+    log.push(`#${stage.id}「${stage.name}」已压缩：${before.totalTokens} → ${after.totalTokens} tokens；原 ${surface.length} 个 surface 节点 → 1 条归档（${source}）。`)
+  }
+
+  if (log.length === 0) return success('redo-ledger compact: 没有可压缩的阶段。')
+  return success([
+    'redo-ledger compact 完成：',
+    ...log,
+    `当前 totalTokens=${currentTokens}${threshold === null ? '' : `（阈值 ${threshold}）`}`,
+    '原文仍在会话日志中；v0.6-alpha 的 restore 还没有实现。',
+  ].join('\n'))
+}
+
+async function handleCommand(ctx, invocation, config) {
   let events
   try {
     events = await invocation.agent.session.readEvents()
   } catch (error) {
-    return { kind: 'error', text: `redo-ledger: 无法读取会话记录：${error instanceof Error ? error.message : String(error)}` }
+    return fail(`redo-ledger: 无法读取会话记录：${messageOf(error)}`)
   }
 
-  let state = foldLedgerFromEvents(events)
+  const state = foldLedgerFromEvents(events)
   let result
   try {
     result = applyLedgerCommand(state, invocation.rawInput)
   } catch (error) {
-    return { kind: 'error', text: `redo-ledger: ${error instanceof Error ? error.message : String(error)}` }
+    return fail(`redo-ledger: ${messageOf(error)}`)
   }
 
-  if (!result.ok) return { kind: 'error', text: result.output }
+  if (!result.ok) return fail(result.output)
 
   if (result.action?.type === 'redo') {
     if (invocation.signal.aborted) {
-      return { kind: 'error', text: 'redo-ledger: 已记录作废，但命令已被取消；重做提示未发送。' }
+      return fail('redo-ledger: 已记录作废，但命令已被取消；重做提示未发送。')
     }
     const prompt = renderRedoPrompt(state)
     try {
       invocation.agent.followup(makeUserMessage(prompt))
     } catch (error) {
-      return {
-        kind: 'error',
-        text: `${result.output}\n但重做提示发送失败：${error instanceof Error ? error.message : String(error)}`,
-      }
+      return fail(`${result.output}\n但重做提示发送失败：${messageOf(error)}`)
     }
-    return { kind: 'success', text: `${result.output}\n已把重做提示发给模型；本次不会删除任何历史。` }
+    return success(`${result.output}\n已把重做提示发给模型；本次不会删除任何历史。`)
   }
 
-  return { kind: 'success', text: result.output }
+  if (result.action?.type === 'compact') {
+    try {
+      return await runCompaction(ctx, invocation, state, result.action, config)
+    } catch (error) {
+      return fail(`redo-ledger compact: ${messageOf(error)}`)
+    }
+  }
+
+  return success(result.output)
 }
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.commands.register({
     definitionId: 'dsh-redo-ledger',
     name: 'redo-ledger',
-    description: '记录阶段验收清单、废案反馈和重点标记；redo 时发送显式重做提示',
+    description: '记录阶段验收清单、废案反馈和重点标记；redo 时发送显式重做提示，compact 时做 v0.6 阶段归档压缩',
     input: {
-      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|redo [反馈]]',
+      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|redo [反馈]|compact [--dry-run] [--force]]',
     },
-    handler: handleCommand,
+    handler: (invocation) => handleCommand(ctx, invocation, config),
   }), 'redo-ledger command')
 }

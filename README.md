@@ -3,7 +3,8 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.1.0**，Host-only，无 Web UI，无额外依赖，不发起网络请求。
+当前版本 **v0.6.0-alpha.1**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 的第一批真实功能
+是 `/redo-ledger compact`（**手动**触发旧阶段归档压缩）；自动压力触发、restore 等尚未完成。
 
 ## 它真实实现了什么
 
@@ -19,6 +20,7 @@
 /redo-ledger accept [备注]
 /redo-ledger pin [on|off]
 /redo-ledger redo [反馈]
+/redo-ledger compact [--dry-run] [--force]
 ```
 
 典型流程：
@@ -49,6 +51,41 @@
 - `pin on/off` 记录“重点阶段”标记。**v0.1 只记录和显示，不会阻止 DSH 自带压缩。**
 - `redo` **不删除、不摘要、不替换**任何历史消息，也不自行生成“对齐视图”；它只是显式重做请求 + 台账卡片。这符合当前方案中“默认保留原文”的结论。
 
+### v0.6 alpha：手动阶段归档压缩
+
+前提：有一个**已验收的旧阶段**，它在历史中有 >=3 次 `redo` 记录、没有 `pin`，并且不是当前阶段。
+
+```text
+/redo-ledger compact --dry-run  报告压力、阈值和候选，不写任何东西
+/redo-ledger compact            只有超过阈值（默认 contextWindow 的 80%）才压
+/redo-ledger compact --force    无视阈值，手动压一个候选（用于验证）
+```
+
+执行时，插件会：
+
+1. 读取旧阶段从 `stage` 命令到下一阶段 `stage` 命令之间的原始对话（用 user / assistant 文本）；
+2. 尝试调用 `ctx.llm.stream()` 生成“阶段对齐视图”；如果无路由或调用失败，会退化为
+   **机械归档**（仅列用户反馈和验收清单，并在输出中明确标 mechanical）；
+3. 通过 Session 的公开事件词汇执行自己的 compaction 事务：
+   `compaction/start → compaction/summary → user/message(surface replace) → compaction/end`；
+4. 用新归档替换**整个旧阶段的 surface 段**（不是只替换较早废案；当前 alpha 粒度如此）；
+5. 打印压缩前后 `totalTokens`，并标注 `(llm)` 或 `(mechanical)`。
+
+它**不调用** `ctx.compaction.compactRegion` 的自动摘要（它不能注入自定义视图），而是遵守
+同一套 compaction 事件契约直接 append；`compaction/summary` 记录 provider/model/usage。
+所有被替换的原文仍在 append-only 日志中。
+
+**尚未实现：**
+
+- 没有自动 pre-step 压力触发——只有 `/redo-ledger compact` 手动入口；
+- 没有 `restore` 命令；
+- 一次替换整个旧阶段，尚未做到“只替换较早废案、保留最新废案全文”；
+- 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、阶段收口自动生成、后台生成、
+  context 预算和官方 compaction 的完整协调都未完成；
+- 机械归档不是语义槽位对齐，只能作为无 LLM 时的 fallback。
+
+详见 [V0.6-SPEC.md](V0.6-SPEC.md)。
+
 ### 状态放在哪里
 
 不新建 Session 事件类型，不落额外 JSON，不写工作区文件。状态直接由本会话的
@@ -58,19 +95,14 @@
 - fork 出来的会话会继承已有台账；
 - 没有隐藏状态或后台 LLM 调用。
 
-实现入口在 [index.js](index.js)，纯规则在 [ledger.js](ledger.js)，测试在 [test/ledger.test.mjs](test/ledger.test.mjs)。
+实现入口在 [index.js](index.js)，台账规则在 [ledger.js](ledger.js)，v0.6 alpha
+选择/转录/提示在 [v06.js](v06.js)。
 
-## 尚未实现
+## 仍未完成（相对于完整 v0.6）
 
-这个 v0.1 是**台账 + 显式重做提示**，不是完整 v0.6 的执行器：
-
-- 不自动检测 token 压力，不自动压缩或替换上下文；
-- 不自动对多版废案做 LLM 对齐视图，不按重要度跨阶段排序；
-- `pin` 不会阻止 DSH 的 compaction，也不会自动改写上下文；
-- 没有 Web UI、没有工作区快照、没有多 agent 管理。
-
-这些在 [DESIGN.md](DESIGN.md) 的“差距”里逐项列明。请不要把 v0.1 当成“自动动态清除上下文”插件。
-v0.6 的实现规格另见 [V0.6-SPEC.md](V0.6-SPEC.md)——那是待实现规格，不是已交付功能。
+自动压力触发、restore、逐废案粒度的“保留最新”、重要度引用分析、阶段收口自动生成、
+Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
+动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
 ## 安装（DSH 0.3.0-rc.3）
 
@@ -96,7 +128,8 @@ dsh plugin --profile desktop add github:d17962369-ctrl/dsh-redo-ledger
 node test/ledger.test.mjs
 ```
 
-测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示，以及命令处理函数对 `agent.followup()` 的调用。
+测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
+surface 范围、对齐 prompt，以及用模拟 Session 验证自定义 compaction 事务的顺序与字段。
 
 ## 与已有工作的关系
 

@@ -1,0 +1,137 @@
+/**
+ * v0.6 alpha helpers: choose a closed old stage, build an alignment prompt,
+ * and turn a stage into a compaction transaction. DSH-specific I/O stays in
+ * index.js so the selection/transcript helpers can be tested separately.
+ */
+
+/** A closed, unpinned stage with >=3 rejected attempts can be aligned/compacted. */
+export function orderCompressibleStages(state) {
+  const rank = { low: 0, normal: 1, high: 2 }
+  return state.stages
+    .filter((stage) =>
+      stage.id !== state.activeId
+      && stage.accepted === true
+      && Array.isArray(stage.attempts)
+      && stage.attempts.length >= 3
+      && stage.pinned !== true
+      && Number.isFinite(stage.startSeq),
+    )
+    .map((stage) => ({ ...stage, _importance: stage.importance ?? 'high' }))
+    .sort((a, b) =>
+      (rank[a._importance] ?? rank.high) - (rank[b._importance] ?? rank.high)
+      || a.id - b.id,
+    )
+}
+
+/**
+ * Select the current-surface nodes that belong to a closed stage.
+ * startSeq is the stage command seq; endSeq is the next stage command seq.
+ * Filtering by numeric event seq is safe for a not-yet-compacted stage; its
+ * replacement node has a later seq and is not selected for another stage.
+ */
+export function stageSurfaceNodes(surfaceNodes, startSeq, endSeq) {
+  if (!Number.isFinite(startSeq) || !Number.isFinite(endSeq) || endSeq <= startSeq) return []
+  return surfaceNodes.filter((seq) => seq >= startSeq && seq < endSeq)
+}
+
+export function nextStageStartSeq(state, stageId) {
+  const index = state.stages.findIndex((stage) => stage.id === stageId)
+  if (index < 0 || index + 1 >= state.stages.length) return undefined
+  const next = state.stages[index + 1]
+  return Number.isFinite(next.startSeq) ? next.startSeq : undefined
+}
+
+function textFromContent(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n')
+}
+
+/**
+ * Build a plain-text view of the stage's user/assistant messages.
+ * Tool messages are intentionally omitted; feedback ledgers carry the
+ * concrete constraints that mattered during acceptance.
+ */
+export function collectStageTranscript(events, startSeq, endSeq) {
+  const parts = []
+  for (const event of events) {
+    if (!(event.seq >= startSeq && event.seq < endSeq)) continue
+    if (event.type === 'user/message') {
+      const text = textFromContent(event.data?.content).trim()
+      if (text) parts.push(`USER:\n${text}`)
+    } else if (event.type === 'assistant/message') {
+      const text = textFromContent(event.data?.message?.content).trim()
+      if (text) parts.push(`ASSISTANT:\n${text}`)
+    }
+  }
+  return parts.join('\n\n')
+}
+
+function feedbackLines(stage) {
+  if (!stage.attempts.length) return '（没有用户反馈）'
+  return stage.attempts.map((attempt, i) => `${i + 1}. ${attempt.feedback || '（用户没有填写反馈）'}`).join('\n')
+}
+
+function checkLines(stage) {
+  if (!stage.checks?.length) return '（没有验收清单）'
+  return stage.checks.map((item, i) => `${i + 1}. [${item.done ? 'x' : ' '}] ${item.text}`).join('\n')
+}
+
+/**
+ * Prompt for the stage alignment view. It uses only the stage transcript,
+ * user feedback, and checklist; it forbids inventing reasons.
+ */
+export function buildAlignmentPrompt(stage, stageIndex, transcript) {
+  const clipped = transcript.length > 32000
+    ? `${transcript.slice(0, 32000)}\n\n[transcript truncated at 32000 chars]`
+    : transcript
+  return [
+    '你是 redo-ledger 的阶段归档器。请把下面这个已验收结束的旧阶段整理成一份“阶段对齐视图”，用于在上下文紧张时替换该旧阶段原有的长对话。',
+    '请只输出 Markdown 正文，不超过 1800 个汉字，不要调用工具。',
+    '',
+    '必须遵守：',
+    '1. 按决策槽位/主题分组，不是按段落号；所有版本对称出现，不要拿 v1 当基准。',
+    '2. 相同的做法只写一次，并标明出现在哪些版本；不同的做法按版本并列。',
+    '3. 每条差异标上“违”（有用户反馈/验收规则证据）、“未判定”（只是不同）或“共同错误”（多版违反同一规则）。',
+    '4. 共同只表示去重，不代表正确；不要把多版本互斥做法写成同时要求。',
+    '5. 只根据提供的对话和反馈；不要编造原因，不要把模型推测当作用户的话。',
+    '6. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
+    '',
+    `阶段编号：${stage.id}`,
+    `阶段名：${stage.name}`,
+    `验收备注：${stage.acceptedNote || '（无）'}`,
+    '',
+    '用户反馈记录：',
+    feedbackLines(stage),
+    '',
+    '验收清单：',
+    checkLines(stage),
+    '',
+    '阶段原始记录（节选）：',
+    clipped,
+  ].join('\n')
+}
+
+/**
+ * Fallback view used if model generation is unavailable. It is explicitly
+ * labelled as a mechanical archive (not a semantic alignment table).
+ */
+export function buildMechanicalView(stage, lastAssistantText = '') {
+  const lines = [
+    `## 阶段归档 #${stage.id}「${stage.name}」（机械归档，不是语义对齐）`,
+    `已验收：是${stage.acceptedNote ? `（${stage.acceptedNote}）` : ''}`,
+    '',
+    '### 用户否决反馈（分点）',
+    ...stage.attempts.map((attempt, i) => `- 第 ${i + 1} 次：${attempt.feedback || '（用户没有填写反馈）'}`),
+    '',
+    '### 验收清单',
+    ...(stage.checks ?? []).map((item) => `- [${item.done ? 'x' : ' '}] ${item.text}`),
+  ]
+  if (lastAssistantText.trim()) {
+    lines.push('', '### 最后一份回答（节选）', lastAssistantText.trim().slice(0, 6000))
+  }
+  return lines.join('\n')
+}

@@ -1,6 +1,6 @@
 {
   "name": "dsh-redo-ledger",
-  "version": "0.1.0",
+  "version": "0.6.0-alpha.1",
   "description": "Durable redo ledger for DeepSeek Harness: stage acceptance checks, rejected-attempt feedback and explicit redo prompts.",
   "license": "MIT",
   "type": "module",
@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "ledger.js",
+    "v06.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -22,7 +23,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/ledger.test.mjs"
+    "test": "node test/ledger.test.mjs && node test/v06.test.mjs && node test/compact.test.mjs"
   },
   "engines": {
     "dsh": "^0.3.0-rc.3"

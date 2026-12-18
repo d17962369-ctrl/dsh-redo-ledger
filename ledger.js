@@ -19,9 +19,11 @@ export const HELP_TEXT = [
   '/redo-ledger accept [备注]           验收通过（需要清单全部已勾选）',
   '/redo-ledger pin [on|off]            标记/取消当前阶段为重点（仅记录）',
   '/redo-ledger redo [反馈]             记录一次作废尝试，并发送重做提示',
+  '/redo-ledger compact [--dry-run] [--force]  对历史阶段做一次压缩检查（v0.6 alpha）',
   '/redo-ledger help                    显示本说明',
   '',
   'redo 不会删除上下文；它只记录台账并发送一个显式重做提示。',
+  'compact 是 v0.6 alpha 的显式压缩入口；--dry-run 只报告，--force 无条件执行。',
   '状态来自本会话的 command/run 记录，不新增会话事件类型。',
 ].join('\n')
 
@@ -215,6 +217,15 @@ export function applyLedgerCommand(state, rawInput) {
       )
     }
 
+    case 'compact':
+      return ok('compact 请求已接收。', {
+        action: {
+          type: 'compact',
+          dryRun: /\s--dry-run(?:\s|$)/.test(` ${argumentLine} `),
+          force: /\s--force(?:\s|$)/.test(` ${argumentLine} `),
+        },
+      })
+
     default:
       return fail(`未知子命令：${verb}\n\n${HELP_TEXT}`)
   }
@@ -229,7 +240,16 @@ export function foldLedgerFromEvents(events) {
   for (const event of events) {
     if (event?.type !== 'command/run') continue
     if (event.data?.name !== COMMAND_NAME) continue
-    applyLedgerCommand(state, event.data.args ?? '')
+    const raw = String(event.data.args ?? '')
+    const result = applyLedgerCommand(state, raw)
+    if (!result.ok) continue
+    const stage = activeStageOf(state)
+    if (stage !== null && stage.startSeq === undefined && event.seq !== undefined) {
+      stage.startSeq = event.seq
+    }
+    if (stage !== null && /^\s*accept(?:\s|$)/.test(raw) && event.seq !== undefined) {
+      stage.acceptedSeq = event.seq
+    }
   }
   return state
 }
