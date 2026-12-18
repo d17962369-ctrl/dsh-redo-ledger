@@ -192,6 +192,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       log.push(`#${stage.id}: 过滤后的节点在 surface 中不连续，拒绝替换（避免把系统或上一阶段摘要卷入）。`)
       continue
     }
+    const surfaceSnapshot = session.surface.nodes.join(',')
     const before = measure
     const heuristicBySeq = new Map(before.nodes.map((node) => [node.seq, node.heuristicTokens]))
     const shadowedTokenCount = surface.reduce((sum, seq) => sum + (heuristicBySeq.get(seq) ?? 0), 0)
@@ -243,6 +244,12 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       kind: 'compact-checkpoint',
       compactionId,
       ...(invocation.commandId === undefined ? {} : { sourceCommandId: invocation.commandId }),
+    }
+    // LLM view generation is async. Never replace a surface that changed in
+    // the meantime (new user message, another compaction, etc.).
+    if (session.surface.nodes.join(',') !== surfaceSnapshot) {
+      log.push(`#${stage.id}: 生成对齐视图期间 surface 已变化，放弃本次替换（不写入任何 compaction 事件）。`)
+      continue
     }
     if (meter.estimateMessage) {
       const estimatedAfter = meter.estimateMessage(checkpoint)

@@ -210,6 +210,7 @@ export function applyLedgerCommand(state, rawInput) {
         return fail('用法：/redo-ledger importance <low|normal|high>')
       }
       stage.importance = value
+      stage.importanceSetByUser = true
       return ok(`阶段 #${stage.id}「${stage.name}」的重要度已设为 ${value}。压缩候选会按 low → normal → high 排序；pin 仍是独立硬保护。`)
     }
 

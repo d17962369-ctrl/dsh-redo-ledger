@@ -121,3 +121,21 @@ test('early-attempt prompt and mechanical view do not include the kept latest at
   assert.doesNotMatch(view, /原因三/)
   assert.doesNotMatch(view, /验收清单/)
 })
+
+test('later checklist reference raises normal importance to high, but a user override wins', () => {
+  const referenced = stage({ id: 1, name: '认证方案', importance: 'normal' })
+  const state = {
+    activeId: 99,
+    stages: [
+      referenced,
+      stage({ id: 2, name: '实施', checks: [{ text: '实施前核对认证方案', done: true }] }),
+    ],
+  }
+  let order = orderCompressibleStages(state)
+  assert.equal(order.find((s) => s.id === 1)._importance, 'high')
+  assert.equal(order.find((s) => s.id === 1)._importanceReason, 'referenced-by-later-stage')
+
+  state.stages[0] = { ...referenced, importance: 'low', importanceSetByUser: true }
+  order = orderCompressibleStages(state)
+  assert.equal(order.find((s) => s.id === 1)._importance, 'low')
+})

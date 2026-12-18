@@ -4,6 +4,26 @@
  * index.js so the selection/transcript helpers can be tested separately.
  */
 
+/**
+ * Explainable, conservative reference lookup: a later stage's checklist,
+ * feedback or acceptance note mentions this stage by name/id. This is not a
+ * model judgement; user-set importance always wins.
+ */
+export function referencedByLaterStage(state, stage) {
+  const index = state.stages.findIndex((item) => item.id === stage.id)
+  if (index < 0) return false
+  const needles = [stage.name, `#${stage.id}`, `第${stage.id}阶段`, `阶段${stage.id}`]
+    .map((value) => String(value ?? '').trim())
+    .filter((value) => value.length >= 2)
+  if (needles.length === 0) return false
+  const haystack = state.stages.slice(index + 1).map((later) => [
+    ...(later.checks ?? []).map((item) => item.text ?? ''),
+    later.acceptedNote ?? '',
+    ...(later.attempts ?? []).map((attempt) => attempt.feedback ?? ''),
+  ].join('\n')).join('\n')
+  return needles.some((needle) => haystack.includes(needle))
+}
+
 /** A closed, unpinned stage with >=3 rejected attempts can be aligned/compacted. */
 export function orderCompressibleStages(state) {
   const rank = { low: 0, normal: 1, high: 2 }
@@ -16,7 +36,15 @@ export function orderCompressibleStages(state) {
       && stage.pinned !== true
       && Number.isFinite(stage.startSeq),
     )
-    .map((stage) => ({ ...stage, _importance: stage.importance ?? 'high' }))
+    .map((stage) => {
+      let importance = stage.importance ?? 'high'
+      let reason = 'default'
+      if (!stage.importanceSetByUser && importance === 'normal' && referencedByLaterStage(state, stage)) {
+        importance = 'high'
+        reason = 'referenced-by-later-stage'
+      }
+      return { ...stage, _importance: importance, _importanceReason: reason }
+    })
     .sort((a, b) =>
       (rank[a._importance] ?? rank.high) - (rank[b._importance] ?? rank.high)
       || a.id - b.id,
