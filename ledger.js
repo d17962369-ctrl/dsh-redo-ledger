@@ -1,0 +1,278 @@
+/**
+ * Pure ledger rules for dsh-redo-ledger.
+ *
+ * The ledger is reconstructed from the user's `/redo-ledger` command/run
+ * records in the Session log. This module has no DSH imports and is covered
+ * by node:test.
+ */
+
+export const COMMAND_NAME = 'redo-ledger'
+
+export const HELP_TEXT = [
+  'redo-ledger · 长任务重做台账',
+  '',
+  '/redo-ledger status                 查看阶段、清单和废案',
+  '/redo-ledger stage <阶段名>          开始一个新阶段',
+  '/redo-ledger check <验收要求>        给当前阶段添加一条可判定的验收项',
+  '/redo-ledger tick <序号>             勾选验收项',
+  '/redo-ledger untick <序号>           取消勾选',
+  '/redo-ledger accept [备注]           验收通过（需要清单全部已勾选）',
+  '/redo-ledger pin [on|off]            标记/取消当前阶段为重点（仅记录）',
+  '/redo-ledger redo [反馈]             记录一次作废尝试，并发送重做提示',
+  '/redo-ledger help                    显示本说明',
+  '',
+  'redo 不会删除上下文；它只记录台账并发送一个显式重做提示。',
+  '状态来自本会话的 command/run 记录，不新增会话事件类型。',
+].join('\n')
+
+export function createLedgerState() {
+  return { nextStageId: 1, stages: [], activeId: null }
+}
+
+/** Return the active stage object, if any. */
+export function activeStageOf(state) {
+  return state.stages.find((stage) => stage.id === state.activeId) ?? null
+}
+
+function singleLine(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function startStage(state, name) {
+  const stage = {
+    id: state.nextStageId++,
+    name,
+    pinned: false,
+    accepted: false,
+    acceptedNote: null,
+    checks: [],
+    attempts: [],
+  }
+  state.stages.push(stage)
+  state.activeId = stage.id
+  return stage
+}
+
+function ensureActive(state) {
+  const active = activeStageOf(state)
+  if (active !== null) return active
+  return startStage(state, '当前阶段')
+}
+
+function ok(output, extra = {}) {
+  return { ok: true, output, ...extra }
+}
+
+function fail(output) {
+  return { ok: false, output }
+}
+
+function parseIndex(value) {
+  if (!/^[1-9]\d*$/.test(value)) return null
+  return Number(value)
+}
+
+function formatChecklist(stage) {
+  if (stage.checks.length === 0) return ['  还没有验收项（用 /redo-ledger check <要求> 添加）']
+  return stage.checks.map((item, i) => `  ${i + 1}. [${item.done ? 'x' : ' '}] ${item.text}`)
+}
+
+function formatAttempts(stage) {
+  if (stage.attempts.length === 0) return ['  还没有作废记录。']
+  return stage.attempts.map((attempt, i) =>
+    `  - 第 ${i + 1} 次：${attempt.feedback || '（用户没有填写反馈）'}`)
+}
+
+export function renderStatus(state) {
+  if (state.stages.length === 0) {
+    return [
+      'redo-ledger · 还没有阶段。',
+      '用 /redo-ledger stage <阶段名> 开始；也可以直接 /redo-ledger redo [反馈]。',
+    ].join('\n')
+  }
+
+  const lines = ['redo-ledger · 阶段台账']
+  for (const stage of state.stages) {
+    const done = stage.checks.filter((item) => item.done).length
+    const current = stage.id === state.activeId ? '▶' : ' '
+    lines.push(
+      `${current} #${stage.id} ${stage.name} · ${stage.accepted ? '已验收' : '未验收'}`
+      + `${stage.pinned ? ' · ★重点' : ''} · 废案 ${stage.attempts.length} · 清单 ${done}/${stage.checks.length}`,
+    )
+  }
+
+  const stage = activeStageOf(state)
+  if (stage !== null) {
+    lines.push('', `当前阶段 #${stage.id}「${stage.name}」`)
+    if (stage.accepted && stage.acceptedNote) lines.push(`验收备注：${stage.acceptedNote}`)
+    lines.push('验收清单：', ...formatChecklist(stage))
+    lines.push('被否决的尝试：', ...formatAttempts(stage))
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Apply one `/redo-ledger` input to a ledger state in place.
+ *
+ * Invalid input leaves the state untouched. The returned `action` lets the
+ * command adapter know when a redo prompt should be injected.
+ */
+export function applyLedgerCommand(state, rawInput) {
+  const input = String(rawInput ?? '').trim()
+  if (!input || input === 'help' || input === '?') return ok(HELP_TEXT)
+
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(input)
+  const verb = match[1].toLowerCase()
+  const argument = (match[2] ?? '').trim()
+  const argumentLine = singleLine(argument)
+
+  switch (verb) {
+    case 'status':
+      return ok(renderStatus(state))
+
+    case 'stage': {
+      const name = argumentLine
+      if (!name) return fail('用法：/redo-ledger stage <阶段名>')
+      const active = activeStageOf(state)
+      if (active !== null && !active.accepted) {
+        return fail(
+          `当前阶段 #${active.id}「${active.name}」还没验收。`
+          + '先 /redo-ledger accept [备注] 验收，或继续当前阶段。',
+        )
+      }
+      const stage = startStage(state, name)
+      return ok(`已开始阶段 #${stage.id}「${stage.name}」。接下来用 /redo-ledger check <验收要求> 添加验收项。`)
+    }
+
+    case 'check': {
+      const stage = ensureActive(state)
+      if (stage.accepted) return fail('当前阶段已验收；如果要重做，请先 /redo-ledger redo [反馈]。')
+      if (!argumentLine) return fail('用法：/redo-ledger check <一条可判定的验收要求>')
+      if (stage.checks.some((item) => item.text === argumentLine)) {
+        return fail('这条验收要求已经在清单里。')
+      }
+      stage.checks.push({ text: argumentLine, done: false })
+      return ok(`已添加验收项 #${stage.checks.length}：${argumentLine}`)
+    }
+
+    case 'tick':
+    case 'untick': {
+      const stage = activeStageOf(state)
+      if (stage === null) return fail('还没有阶段；先 /redo-ledger stage <阶段名>。')
+      if (stage.accepted) return fail('当前阶段已验收；先 /redo-ledger redo [反馈] 才能修改验收项。')
+      const index = parseIndex(argument)
+      if (index === null || index > stage.checks.length) {
+        return fail(`用法：/redo-ledger ${verb} <验收项序号>；当前有 ${stage.checks.length} 项。`)
+      }
+      const item = stage.checks[index - 1]
+      const next = verb === 'tick'
+      if (item.done === next) return ok(`验收项 #${index} 已经是${next ? '已勾选' : '未勾选'}状态。`)
+      item.done = next
+      return ok(`验收项 #${index} 已${next ? '勾选' : '取消勾选'}：${item.text}`)
+    }
+
+    case 'accept': {
+      const stage = activeStageOf(state)
+      if (stage === null) return fail('还没有阶段；先 /redo-ledger stage <阶段名>。')
+      if (stage.accepted) return ok(`阶段 #${stage.id}「${stage.name}」已经验收过了。`)
+      if (stage.checks.length === 0) {
+        return fail('还没有验收清单。先用 /redo-ledger check <验收要求> 添加至少一条。')
+      }
+      const pending = stage.checks.filter((item) => !item.done).length
+      if (pending > 0) return fail(`还有 ${pending} 条验收项未勾选；全部 tick 后再 accept。`)
+      stage.accepted = true
+      stage.acceptedNote = argumentLine || null
+      return ok(`阶段 #${stage.id}「${stage.name}」已验收。现在可以 /redo-ledger stage <下一阶段名>。`)
+    }
+
+    case 'pin': {
+      const stage = ensureActive(state)
+      let next
+      if (!argumentLine || argumentLine.toLowerCase() === 'toggle') next = !stage.pinned
+      else if (['on', 'true', '1', 'yes'].includes(argumentLine.toLowerCase())) next = true
+      else if (['off', 'false', '0', 'no'].includes(argumentLine.toLowerCase())) next = false
+      else return fail('用法：/redo-ledger pin [on|off]')
+      stage.pinned = next
+      return ok(`阶段 #${stage.id}「${stage.name}」${next ? '已标记为 ★重点' : '已取消重点标记'}。`
+        + '（v0.1 只记录和展示标记，不自动阻止压缩。）')
+    }
+
+    case 'redo': {
+      const stage = ensureActive(state)
+      const feedback = argumentLine
+      const wasAccepted = stage.accepted
+      if (wasAccepted) {
+        stage.accepted = false
+        stage.acceptedNote = null
+      }
+      stage.attempts.push({ feedback })
+      for (const item of stage.checks) item.done = false
+      return ok(
+        `${wasAccepted ? '已重新打开已验收阶段；' : ''}`
+        + `已记录阶段 #${stage.id}「${stage.name}」第 ${stage.attempts.length} 次作废。`
+        + (feedback ? `反馈：${feedback}` : '用户没有填写反馈。'),
+        { action: { type: 'redo', stageId: stage.id, attempt: stage.attempts.length } },
+      )
+    }
+
+    default:
+      return fail(`未知子命令：${verb}\n\n${HELP_TEXT}`)
+  }
+}
+
+/**
+ * Fold all `/redo-ledger` command/run args in a session log.
+ * Other commands and event types are ignored.
+ */
+export function foldLedgerFromEvents(events) {
+  const state = createLedgerState()
+  for (const event of events) {
+    if (event?.type !== 'command/run') continue
+    if (event.data?.name !== COMMAND_NAME) continue
+    applyLedgerCommand(state, event.data.args ?? '')
+  }
+  return state
+}
+
+/**
+ * Build the model-visible follow-up message used by `redo`.
+ * The prompt deliberately keeps the original context: it never asks to delete
+ * or rewrite history, and it labels unprovided reasons instead of inventing them.
+ */
+export function renderRedoPrompt(state) {
+  const stage = activeStageOf(state)
+  if (stage === null) {
+    throw new Error('redo-ledger: no active stage to render')
+  }
+
+  const lines = [
+    '【redo-ledger】用户明确要求整版重做当前阶段。请给出一个完整的新版本，不要只修改措辞或局部补丁。',
+    `当前阶段：#${stage.id}「${stage.name}」`,
+  ]
+
+  const accepted = state.stages.filter((item) => item.accepted && item.id !== stage.id)
+  if (accepted.length > 0) {
+    lines.push(`此前已验收的阶段：${accepted.map((item) => `#${item.id}「${item.name}」`).join('、')}`)
+  }
+
+  if (stage.attempts.length > 0) {
+    lines.push('', '已被用户否决的尝试（只按用户提供的反馈记录，不要自行补造原因）：')
+    stage.attempts.forEach((attempt, index) => {
+      lines.push(`${index + 1}. ${attempt.feedback || '（用户未说明原因）'}`)
+    })
+  }
+
+  lines.push('', '当前生效的验收清单：')
+  if (stage.checks.length === 0) lines.push('（尚未记录验收项。请先依据已有要求工作，不要编造用户要求。）')
+  else stage.checks.forEach((item, index) => lines.push(`${index + 1}. [${item.done ? 'x' : ' '}] ${item.text}`))
+
+  lines.push(
+    '',
+    '执行约束：',
+    '- 这是显式重做请求，不表示已清空或摘要历史；继续参考原始任务、已验收成果和仍有效的约束。',
+    '- 不要再次采用上面已被用户否决的做法；若某条反馈不够明确，只问关键问题。',
+    '- 不要把自己的推断写成用户说过的话，也不要把“未判定”的差异当成错误。',
+    '- 完成后逐条说明验收清单对应的证据。',
+  )
+  return lines.join('\n')
+}

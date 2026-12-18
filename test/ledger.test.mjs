@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  activeStageOf,
+  applyLedgerCommand,
+  createLedgerState,
+  foldLedgerFromEvents,
+  renderRedoPrompt,
+  renderStatus,
+} from '../ledger.js'
+import { apply } from '../index.js'
+
+function run(state, input) {
+  return applyLedgerCommand(state, input)
+}
+
+test('stage, checklist, tick and accept form a closed gate', () => {
+  const state = createLedgerState()
+
+  assert.equal(run(state, 'stage 切换 Runbook').ok, true)
+  assert.equal(run(state, 'check 开写前停正向复制').ok, true)
+  assert.equal(run(state, 'check 写停不超过 30 分钟').ok, true)
+
+  const pending = run(state, 'accept')
+  assert.equal(pending.ok, false)
+  assert.match(pending.output, /还有 2 条验收项未勾选/)
+
+  assert.equal(run(state, 'tick 1').ok, true)
+  assert.match(run(state, 'tick 2').output, /已勾选/)
+  assert.equal(run(state, 'accept').ok, true)
+  assert.equal(activeStageOf(state).accepted, true)
+
+  assert.equal(run(state, 'check 验收后才添加').ok, false)
+  assert.equal(run(state, 'stage 切换后观察').ok, true)
+  assert.equal(state.stages.length, 2)
+  assert.equal(activeStageOf(state).id, 2)
+})
+
+test('a pending stage blocks starting the next stage', () => {
+  const state = createLedgerState()
+  assert.equal(run(state, 'stage 设计').ok, true)
+  const next = run(state, 'stage 实施')
+  assert.equal(next.ok, false)
+  assert.match(next.output, /还没验收/)
+  assert.equal(state.stages.length, 1)
+})
+
+test('redo records feedback, resets ticks, and reopens an accepted stage', () => {
+  const state = createLedgerState()
+  run(state, 'stage 设计')
+  run(state, 'check 要求一')
+  run(state, 'tick 1')
+  run(state, 'accept 初步验收')
+
+  const first = run(state, 'redo 上一版只改了措辞')
+  assert.equal(first.ok, true)
+  assert.equal(first.action.type, 'redo')
+  assert.deepEqual(activeStageOf(state).attempts, [{ feedback: '上一版只改了措辞' }])
+  assert.equal(activeStageOf(state).accepted, false)
+  assert.equal(activeStageOf(state).checks[0].done, false)
+
+  assert.equal(run(state, 'redo').action.attempt, 2)
+  assert.equal(activeStageOf(state).attempts.length, 2)
+  assert.match(renderStatus(state), /第 2 次：.*没有填写反馈/)
+})
+
+test('pin toggles and is shown as only a recorded mark', () => {
+  const state = createLedgerState()
+  const on = run(state, 'pin on')
+  assert.equal(on.ok, true)
+  assert.equal(activeStageOf(state).pinned, true)
+  assert.match(on.output, /v0\.1 只记录和展示标记/)
+
+  run(state, 'pin')
+  assert.equal(activeStageOf(state).pinned, false)
+  run(state, 'pin off')
+  assert.equal(activeStageOf(state).pinned, false)
+  assert.equal(run(state, 'pin maybe').ok, false)
+})
+
+test('invalid inputs leave the state unchanged', () => {
+  const state = createLedgerState()
+  run(state, 'stage 设计')
+  run(state, 'check 要求一')
+  const before = JSON.stringify(state)
+  assert.equal(run(state, 'tick 2').ok, false)
+  assert.equal(run(state, 'nonsense').ok, false)
+  assert.equal(run(state, 'stage').ok, false)
+  assert.equal(JSON.stringify(state), before)
+})
+
+test('foldLedgerFromEvents ignores other events and commands', () => {
+  const events = [
+    { type: 'command/run', data: { name: 'compact', args: '' } },
+    { type: 'command/run', data: { name: 'redo-ledger', args: ' stage 设计' } },
+    { type: 'user/message', data: {} },
+    { type: 'command/run', data: { name: 'redo-ledger', args: ' check 要求一' } },
+    { type: 'command/run', data: { name: 'redo-ledger', args: ' redo 上次先写后验' } },
+  ]
+  const state = foldLedgerFromEvents(events)
+  assert.equal(state.stages.length, 1)
+  assert.equal(activeStageOf(state).name, '设计')
+  assert.equal(activeStageOf(state).checks.length, 1)
+  assert.deepEqual(activeStageOf(state).attempts, [{ feedback: '上次先写后验' }])
+})
+
+test('the redo prompt carries feedback, checklist and non-clear semantics', () => {
+  const state = createLedgerState()
+  run(state, 'stage 设计')
+  run(state, 'check 验证全部序列')
+  run(state, 'redo 漏了订单之外的序列')
+  const prompt = renderRedoPrompt(state)
+  assert.match(prompt, /用户明确要求整版重做/)
+  assert.match(prompt, /漏了订单之外的序列/)
+  assert.match(prompt, /验证全部序列/)
+  assert.match(prompt, /不表示已清空或摘要历史/)
+  assert.match(prompt, /不要把自己的推断写成用户说过的话/)
+})
+
+test('apply registers a command and redo calls agent.followup', async () => {
+  let definition
+  const ctx = {
+    effect(callback) {
+      return callback()
+    },
+    commands: {
+      register(input) {
+        definition = input
+        return () => {}
+      },
+    },
+  }
+  apply(ctx)
+  assert.equal(definition.name, 'redo-ledger')
+  assert.equal(definition.input.hint.startsWith('[help|status'), true)
+
+  let followed = null
+  const events = [
+    { type: 'command/run', data: { name: 'redo-ledger', args: ' stage 设计' } },
+    { type: 'command/run', data: { name: 'redo-ledger', args: ' redo 别再漏字段' } },
+  ]
+  const agent = {
+    session: { readEvents: async () => events },
+    followup(message) {
+      followed = message
+    },
+  }
+  const result = await definition.handler({
+    rawInput: ' redo 别再漏字段',
+    agent,
+    signal: new AbortController().signal,
+  })
+  assert.equal(result.kind, 'success')
+  assert.equal(followed.role, 'user')
+  assert.equal(followed.source.kind, 'user')
+  assert.match(followed.content[0].text, /别再漏字段/)
+  assert.match(result.text, /不会删除任何历史/)
+})
+
+test('a handler error result uses kind:error without following up', async () => {
+  let definition
+  apply({
+    effect(callback) { return callback() },
+    commands: { register(input) { definition = input; return () => {} } },
+  })
+  let followed = false
+  const result = await definition.handler({
+    rawInput: ' tick 99',
+    agent: {
+      session: { readEvents: async () => [{ type: 'command/run', data: { name: 'redo-ledger', args: ' stage 设计' } }] },
+      followup() { followed = true },
+    },
+    signal: new AbortController().signal,
+  })
+  assert.equal(result.kind, 'error')
+  assert.equal(followed, false)
+})
