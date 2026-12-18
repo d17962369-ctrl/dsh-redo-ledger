@@ -53,9 +53,10 @@ test('accept 收口且 >=3 次废案时预生成并缓存对齐视图', async ()
       signal: new AbortController().signal,
     })
     assert.equal(result.kind, 'success', result.text)
-    assert.match(result.text, /已预生成并缓存对齐视图/)
+    assert.match(result.text, /已预生成并缓存.*对齐视图/)
     const saved = await loadAlignmentView(path.join(root, 'redo-ledger', 'views'), 'session-accept-test', 1, { startSeq: 10, acceptedSeq: 80 })
     assert.ok(saved, 'view must be cached under the accepted event seq')
+    assert.equal(saved.scope, 'early')
     assert.match(saved.text, /对 A 的违判定/)
   } finally {
     if (oldHome === undefined) delete process.env.DSH_HOME

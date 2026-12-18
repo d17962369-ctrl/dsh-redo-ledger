@@ -191,3 +191,14 @@ test('a handler error result uses kind:error without following up', async () => 
   assert.equal(result.kind, 'error')
   assert.equal(followed, false)
 })
+
+test('fold records the seq of each redo so early-attempt compaction can keep the latest', () => {
+  const state = foldLedgerFromEvents([
+    { seq: 3, type: 'command/run', data: { name: 'redo-ledger', args: ' stage 设计' } },
+    { seq: 7, type: 'command/run', data: { name: 'redo-ledger', args: ' redo 一' } },
+    { seq: 11, type: 'command/run', data: { name: 'redo-ledger', args: ' redo 二' } },
+  ])
+  const s = activeStageOf(state)
+  assert.equal(s.startSeq, 3)
+  assert.deepEqual(s.attempts.map((a) => a.startSeq), [7, 11])
+})

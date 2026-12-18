@@ -266,6 +266,10 @@ export function applyCommandEvent(state, rawInput, eventSeq) {
   if (stage !== null && stage.startSeq === undefined && eventSeq !== undefined) {
     stage.startSeq = eventSeq
   }
+  if (stage !== null && /^\s*redo(?:\s|$)/.test(raw) && eventSeq !== undefined) {
+    const attempt = stage.attempts.at(-1)
+    if (attempt !== undefined && attempt.startSeq === undefined) attempt.startSeq = eventSeq
+  }
   if (stage !== null && /^\s*accept(?:\s|$)/.test(raw) && eventSeq !== undefined) {
     stage.acceptedSeq = eventSeq
   }

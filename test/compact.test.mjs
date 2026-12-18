@@ -24,9 +24,10 @@ function makeHarness(totalTokens = 9000) {
   const events = commandsForOneCompleteStage()
   // Text messages used by restore's transcript reconstruction.
   events.push({ seq: 2.5, type: 'user/message', data: { content: [{ type: 'text', text: '测试任务' }] } })
-  events.push({ seq: 4.5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '测试回答' }] } } })
-  let surface = [2, 3, 4]
-  const weights = new Map([[2, 1000], [3, 1000], [4, 1000]])
+  events.push({ seq: 3.5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '测试回答' }] } } })
+  events.push({ seq: 4.5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '测试补充' }] } } })
+  let surface = [2.5, 3.5, 4.5]
+  const weights = new Map([[2.5, 1000], [3.5, 1000], [4.5, 1000]])
   const appends = []
   let total = totalTokens
   let commandCount = 0
@@ -100,14 +101,14 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   const message = h.appends[2]
   assert.equal(start.turn, null)
   assert.equal('turn' in summary, false, 'compaction/summary must not contain turn')
-  assert.deepEqual(summary.shadowedRange, { start: 2, end: 4 })
-  assert.deepEqual(summary.shadowedSeqs, [2, 3, 4])
+  assert.deepEqual(summary.shadowedRange, { start: 2.5, end: 4.5 })
+  assert.deepEqual(summary.shadowedSeqs, [2.5, 3.5, 4.5])
   assert.equal(summary.provider, 'redo-ledger/mechanical')
   assert.equal(summary.llmStreamCall, undefined)
   assert.equal(message.data.source.kind, 'compact-checkpoint')
   assert.equal(message.data.source.compactionId, summary.compactionId)
-  assert.deepEqual(message.opts.surfaceOp, { op: 'replace', startSeq: 2, endSeq: 4 })
-  assert.deepEqual(message.opts.sourceEventSeqs, [100, 101, 2, 3, 4])
+  assert.deepEqual(message.opts.surfaceOp, { op: 'replace', startSeq: 2.5, endSeq: 4.5 })
+  assert.deepEqual(message.opts.sourceEventSeqs, [100, 101, 2.5, 3.5, 4.5])
   assert.equal(h.session.surface.nodes.length, 1)
   assert.match(result.text, /9000 → 500/) // before total is harness total, after is 500
   assert.match(result.text, /mechanical/)
@@ -119,7 +120,7 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   const last = h.appends[h.appends.length - 1]
   assert.equal(last.type, 'user/message')
   assert.deepEqual(last.opts.surfaceOp, { op: 'replace', startSeq: checkpointSeq, endSeq: checkpointSeq })
-  assert.match(last.data.content[0].text, /原始的用户\/助手文本拼回/)
+  assert.match(last.data.content[0].text, /原用户\/助手文本拼回/)
   assert.match(last.data.content[0].text, /测试任务/)
   assert.match(last.data.content[0].text, /测试回答/)
 })
@@ -140,4 +141,30 @@ test('compact dry-run 只报告候选，不调用 LLM 也不写事件', async ()
   assert.equal(h.appends.length, 0)
   assert.match(result.text, /候选阶段/)
   assert.match(result.text, /#1「Alpha」/)
+})
+
+test('逐废案早段压缩：只替换最新一次尝试之前的内容，保留最新回答', async () => {
+  const h = makeHarness(9000)
+  // A node that belongs to the latest attempt / accepted state and must stay.
+  h.session.surface.nodes.push(7.5)
+  h.events.push({ seq: 7.5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '最新尝试全文' }] } } })
+
+  const result = await h.invoke(' compact --force')
+  assert.equal(result.kind, 'success', result.text)
+  const summary = h.appends[1].data
+  assert.deepEqual(summary.shadowedSeqs, [2.5, 3.5, 4.5])
+  assert.deepEqual(summary.shadowedRange, { start: 2.5, end: 4.5 })
+  assert.ok(h.session.surface.nodes.includes(7.5), '最新回答 node 不能从 surface 删除')
+  assert.equal(h.session.surface.nodes.length, 2)
+  assert.match(h.appends[2].data.content[0].text, /反馈一/)
+  assert.match(h.appends[2].data.content[0].text, /反馈二/)
+  assert.doesNotMatch(h.appends[2].data.content[0].text, /反馈三/)
+  assert.match(result.text, /保留最新第 3 次/)
+
+  const appendCount = h.appends.length
+  const again = await h.invoke(' compact --force')
+  assert.equal(again.kind, 'success', again.text)
+  assert.equal(h.appends.length, appendCount, '第二次 compact 不能继续压缩留存的最后一份尝试')
+  assert.match(again.text, /较早废案 surface 范围/)
+  assert.ok(h.session.surface.nodes.includes(7.5))
 })

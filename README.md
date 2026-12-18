@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.2**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.3**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 是文本级恢复。
 
 ## 它真实实现了什么
@@ -70,12 +70,13 @@
 
 执行时，插件会：
 
-1. 读取旧阶段从 `stage` 命令到下一阶段 `stage` 命令之间的原始对话（用 user / assistant 文本）；
+1. 读取该阶段**较早废案区段**的原始对话：从 `stage` 命令到**最新一次 `redo` 命令**之前，用 user / assistant 文本；
+   最新一次 `redo` 之后的内容（最新回答、验收上下文）留在原 surface 上，不进入归档输入；
 2. 尝试调用 `ctx.llm.stream()` 生成“阶段对齐视图”；如果无路由或调用失败，会退化为
    **机械归档**（仅列用户反馈和验收清单，并在输出中明确标 mechanical）；
 3. 通过 Session 的公开事件词汇执行自己的 compaction 事务：
    `compaction/start → compaction/summary → user/message(surface replace) → compaction/end`；
-4. 用新归档替换**整个旧阶段的 surface 段**（不是只替换较早废案；当前 alpha 粒度如此）；
+4. 用新归档替换**较早废案的 surface 段**；**最新一次尝试的全文及之后的所有节点原样保留**；
 5. 打印压缩前后 `totalTokens`，并标注 `(llm)` 或 `(mechanical)`。
 
 阶段收口：`accept` 成功且该阶段有 >=3 次废案时，会当场尝试生成并缓存对齐视图到
@@ -89,7 +90,8 @@
 ### 文本级 restore
 
 `/redo-ledger restore <阶段编号>` 会找到该阶段**当前 surface 上的** compact-checkpoint，
-并用一条新的用户消息替换它；消息内容是该阶段原始 user/assistant 文本重新拼成的记录。
+并用一条新的用户消息替换它；消息内容是该 checkpoint 的 `shadowedSeqs` 对应的原始
+user/assistant 文本拼成的记录（多次早段压缩后只恢复那一段，不重复拼接已保留的最新回答）。
 
 - 真实测试中已把阶段 2 的 checkpoint（seq 130）替换回原始文本消息；
 - **不是逐条消息撤销**：原消息角色/顺序/工具输出不还原（工具输出也不在这份 transcript 里）；
@@ -97,7 +99,6 @@
 
 **尚未实现：**
 
-- 一次替换整个旧阶段，尚未做到“只替换较早废案、保留最新废案全文”；
 - 重要度排序目前只有 `pin` 作为硬保护；按引用分析重要度、
   官方 compaction 的完整协调都未完成；
 - 机械归档不是语义槽位对齐，只能作为无 LLM 时的 fallback。
@@ -132,7 +133,7 @@
 
 ## 仍未完成（相对于完整 v0.6）
 
-逐条消息级撤销/恢复、逐废案粒度的“保留最新”、重要度引用分析、
+逐条消息级撤销/恢复、重要度引用分析、
 Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 

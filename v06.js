@@ -54,6 +54,18 @@ export function nextStageStartSeq(state, stageId) {
   return Number.isFinite(next.startSeq) ? next.startSeq : undefined
 }
 
+/**
+ * Start seq of the latest rejected attempt. Compaction replaces only the
+ * earlier attempts, keeping everything from this seq onward (the latest full
+ * attempt and the acceptance/checklist messages) on the surface.
+ */
+export function earlyAttemptCutoff(stage, endSeq) {
+  const last = stage.attempts?.at(-1)
+  if (!last || !Number.isFinite(last.startSeq) || !Number.isFinite(stage.startSeq) || !Number.isFinite(endSeq)) return undefined
+  if (last.startSeq <= stage.startSeq || last.startSeq >= endSeq) return undefined
+  return last.startSeq
+}
+
 function textFromContent(content) {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
@@ -69,9 +81,18 @@ function textFromContent(content) {
  * concrete constraints that mattered during acceptance.
  */
 export function collectStageTranscript(events, startSeq, endSeq) {
+  return collectTranscriptForSeqs(
+    events,
+    new Set(events.filter((event) => event.seq >= startSeq && event.seq < endSeq).map((event) => event.seq)),
+  )
+}
+
+/** Collect user/assistant text for an exact set of surface seqs. */
+export function collectTranscriptForSeqs(events, seqs) {
+  const included = seqs instanceof Set ? seqs : new Set(seqs)
   const parts = []
   for (const event of events) {
-    if (!(event.seq >= startSeq && event.seq < endSeq)) continue
+    if (!included.has(event.seq)) continue
     if (event.type === 'user/message') {
       const text = textFromContent(event.data?.content).trim()
       if (text) parts.push(`USER:\n${text}`)
@@ -97,12 +118,15 @@ function checkLines(stage) {
  * Prompt for the stage alignment view. It uses only the stage transcript,
  * user feedback, and checklist; it forbids inventing reasons.
  */
-export function buildAlignmentPrompt(stage, stageIndex, transcript) {
+export function buildAlignmentPrompt(stage, stageIndex, transcript, options = {}) {
+  const early = options.early === true
   const clipped = transcript.length > 32000
     ? `${transcript.slice(0, 32000)}\n\n[transcript truncated at 32000 chars]`
     : transcript
   return [
-    '你是 redo-ledger 的阶段归档器。请把下面这个已验收结束的旧阶段整理成一份“阶段对齐视图”，用于在上下文紧张时替换该旧阶段原有的长对话。',
+    early
+      ? '你是 redo-ledger 的较早废案归档器。请把下面这段旧阶段中较早被否决的尝试整理成一份“阶段对齐视图”，用于替换这些较早废案；最新一份尝试全文、验收结论和验收清单会原样保留。'
+      : '你是 redo-ledger 的阶段归档器。请把下面这个已验收结束的旧阶段整理成一份“阶段对齐视图”，用于在上下文紧张时替换该旧阶段原有的长对话。',
     '请只输出 Markdown 正文，不超过 1800 个汉字，不要调用工具。',
     '',
     '必须遵守：',
@@ -111,17 +135,18 @@ export function buildAlignmentPrompt(stage, stageIndex, transcript) {
     '3. 每条差异标上“违”（有用户反馈/验收规则证据）、“未判定”（只是不同）或“共同错误”（多版违反同一规则）。',
     '4. 共同只表示去重，不代表正确；不要把多版本互斥做法写成同时要求。',
     '5. 只根据提供的对话和反馈；不要编造原因，不要把模型推测当作用户的话。',
-    '6. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
+    early
+      ? '6. 只包含：被否决尝试与原因（分点）、仍生效的硬约束、未判定项。不要编造“已验收成功方案”或验收结论——它们不在本输入内。'
+      : '6. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
     '',
     `阶段编号：${stage.id}`,
     `阶段名：${stage.name}`,
-    `验收备注：${stage.acceptedNote || '（无）'}`,
+    `验收备注：${early ? '（本视图不含验收结论）' : (stage.acceptedNote || '（无）')}`,
     '',
     '用户反馈记录：',
     feedbackLines(stage),
     '',
-    '验收清单：',
-    checkLines(stage),
+    ...(early ? [] : ['验收清单：', checkLines(stage)]),
     '',
     '阶段原始记录（节选）：',
     clipped,
@@ -132,17 +157,21 @@ export function buildAlignmentPrompt(stage, stageIndex, transcript) {
  * Fallback view used if model generation is unavailable. It is explicitly
  * labelled as a mechanical archive (not a semantic alignment table).
  */
-export function buildMechanicalView(stage, lastAssistantText = '') {
+export function buildMechanicalView(stage, lastAssistantText = '', options = {}) {
+  const early = options.early === true
   const lines = [
-    `## 阶段归档 #${stage.id}「${stage.name}」（机械归档，不是语义对齐）`,
-    `已验收：是${stage.acceptedNote ? `（${stage.acceptedNote}）` : ''}`,
+    early
+      ? `## 较早废案归档 #${stage.id}「${stage.name}」（机械归档，不是语义对齐）`
+      : `## 阶段归档 #${stage.id}「${stage.name}」（机械归档，不是语义对齐）`,
+    early
+      ? '范围：仅较早废案；最新一份尝试、验收结论和清单保留在原 surface。'
+      : `已验收：是${stage.acceptedNote ? `（${stage.acceptedNote}）` : ''}`,
     '',
     '### 用户否决反馈（分点）',
     ...stage.attempts.map((attempt, i) => `- 第 ${i + 1} 次：${attempt.feedback || '（用户没有填写反馈）'}`),
-    '',
-    '### 验收清单',
-    ...(stage.checks ?? []).map((item) => `- [${item.done ? 'x' : ' '}] ${item.text}`),
   ]
+  if (early) return lines.join('\n')
+  lines.push('', '### 验收清单', ...(stage.checks ?? []).map((item) => `- [${item.done ? 'x' : ' '}] ${item.text}`))
   if (lastAssistantText.trim()) {
     lines.push('', '### 最后一份回答（节选）', lastAssistantText.trim().slice(0, 6000))
   }

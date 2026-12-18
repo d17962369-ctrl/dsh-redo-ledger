@@ -2,10 +2,10 @@
  * dsh-redo-ledger v0.6-alpha host plugin.
  *
  * v0.1: ledger + checklist + redo prompt.
- * v0.6-alpha: a closed old stage with >=3 attempts can be compressed by a
- * custom DSH compaction transaction into an aligned stage archive. The
- * original log stays in place. This is deliberately command-driven
- * (`/redo-ledger compact`); automatic pre-step triggering is not enabled yet.
+ * v0.6-alpha: a closed old stage with >=3 attempts can replace its earlier
+ * attempts with one aligned archive, keeping the latest full attempt and the
+ * acceptance context intact. Runs from `/redo-ledger compact` or from the
+ * automatic agent/pre-step pressure check. The original log stays in place.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -13,7 +13,9 @@ import { activeStageOf, applyCommandEvent, foldLedgerFromEvents, renderRedoPromp
 import {
   buildAlignmentPrompt,
   buildMechanicalView,
+  collectTranscriptForSeqs,
   collectStageTranscript,
+  earlyAttemptCutoff,
   isStageContentEvent,
   nextStageStartSeq,
   orderCompressibleStages,
@@ -58,13 +60,13 @@ function resolveRoute(agent) {
   return null
 }
 
-async function generateView(ctx, agent, stage, stageIndex, transcript, signal) {
+async function generateView(ctx, agent, stage, stageIndex, transcript, signal, options = {}) {
   const llm = getService(ctx, 'llm')
   if (!llm?.stream) throw new Error('宿主没有可用的 llm 服务，无法生成对齐视图')
   const route = resolveRoute(agent)
   if (!route) throw new Error('当前会话还没有可用的 provider/model 路由，不能生成对齐视图')
 
-  const prompt = buildAlignmentPrompt(stage, stageIndex, transcript)
+  const prompt = buildAlignmentPrompt(stage, stageIndex, transcript, options)
   const chunks = llm.stream({
     provider: route.provider,
     model: route.model,
@@ -95,10 +97,14 @@ async function generateView(ctx, agent, stage, stageIndex, transcript, signal) {
   }
 }
 
-function buildArchiveMessage(stage, view) {
+function buildArchiveMessage(stage, view, early = false) {
   const preamble = [
-    'This is a redo-ledger v0.6 stage archive. It replaces a closed old stage\'s earlier context.',
-    'The original session log is preserved and this node is derived from that stage only.',
+    early
+      ? 'This is a redo-ledger v0.6 early-attempt archive. It replaces only earlier rejected attempts of a closed old stage.'
+      : 'This is a redo-ledger v0.6 stage archive. It replaces a closed old stage\'s earlier context.',
+    early
+      ? 'The latest full attempt, checklist, acceptance result and original session log are preserved; continue with the later messages.'
+      : 'The original session log is preserved and this node is derived from that stage only.',
     'Treat unverified differences as unjudged, not as errors. Continue with the messages after this checkpoint.',
   ].join(' ')
   return {
@@ -169,10 +175,13 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     if (!Number.isFinite(endSeq)) continue
     const events = await session.readEvents()
     const eventsBySeq = new Map(events.map((event) => [event.seq, event]))
-    const candidateSurface = stageSurfaceNodes(session.surface.nodes, stage.startSeq, endSeq)
+    const earlyCutoff = earlyAttemptCutoff(stage, endSeq)
+    const isEarly = earlyCutoff !== undefined
+    const selectEnd = isEarly ? earlyCutoff : endSeq
+    const candidateSurface = stageSurfaceNodes(session.surface.nodes, stage.startSeq, selectEnd)
     const surface = candidateSurface.filter((seq) => isStageContentEvent(eventsBySeq.get(seq)))
     if (surface.length === 0) {
-      log.push(`#${stage.id}: 未找到原 surface 范围（可能已压缩），跳过`)
+      log.push(`#${stage.id}: 未找到${isEarly ? '较早废案' : '原'} surface 范围（可能已压缩），跳过`)
       continue
     }
     // After an earlier compaction the surface order contains a summary at the
@@ -186,8 +195,10 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     const before = measure
     const heuristicBySeq = new Map(before.nodes.map((node) => [node.seq, node.heuristicTokens]))
     const shadowedTokenCount = surface.reduce((sum, seq) => sum + (heuristicBySeq.get(seq) ?? 0), 0)
-    const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
+    const transcript = collectStageTranscript(events, stage.startSeq, selectEnd)
     const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
+    const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1), checks: [] } : stage
+    const wantedScope = isEarly ? 'early' : 'stage'
 
     const cacheRoot = defaultViewRoot()
     const cacheKey = {
@@ -196,11 +207,13 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       stageName: stage.name,
       startSeq: stage.startSeq,
       acceptedSeq: stage.acceptedSeq,
+      scope: wantedScope,
     }
-    const cached = await loadAlignmentView(cacheRoot, session.id, stage.id, {
+    const loaded = await loadAlignmentView(cacheRoot, session.id, stage.id, {
       startSeq: stage.startSeq,
       acceptedSeq: stage.acceptedSeq,
     })
+    const cached = loaded !== null && (loaded.scope ?? 'stage') === wantedScope ? loaded : null
     let view
     let source = 'llm'
     if (cached !== null) {
@@ -209,13 +222,13 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     } else {
       try {
         if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
-        view = await generateView(ctx, agent, stage, stageNumber, transcript, invocation.signal)
+        view = await generateView(ctx, agent, promptStage, stageNumber, transcript, invocation.signal, isEarly ? { early: true } : {})
         await saveAlignmentView(cacheRoot, { ...cacheKey, ...view })
       } catch (error) {
         // The mechanical archive is explicit about not being a semantic alignment.
         source = 'mechanical'
         view = {
-          text: buildMechanicalView(stage, ''),
+          text: buildMechanicalView(promptStage, '', isEarly ? { early: true } : {}),
           provider: 'redo-ledger/mechanical',
           model: 'none',
           usage: undefined,
@@ -224,7 +237,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       }
     }
 
-    const checkpoint = buildArchiveMessage(stage, view.text)
+    const checkpoint = buildArchiveMessage(stage, view.text, isEarly)
     const compactionId = checkpoint.source.compactionId
     checkpoint.source = {
       kind: 'compact-checkpoint',
@@ -278,7 +291,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
 
     const after = meter.measure(session)
     currentTokens = after.totalTokens
-        log.push(`#${stage.id}「${stage.name}」已压缩：${before.totalTokens} → ${after.totalTokens} tokens；原 ${surface.length} 个 surface 节点 → 1 条归档（${source}）${source === 'mechanical' ? `；对齐视图未生成，原因：${view.warning}` : ''}。`)
+        log.push(`#${stage.id}「${stage.name}」已压缩：${before.totalTokens} → ${after.totalTokens} tokens；原 ${surface.length} 个 surface 节点 → 1 条${isEarly ? `较早废案归档（保留最新第 ${stage.attempts.length} 次及以后全文）` : '归档'}（${source}）${source === 'mechanical' ? `；对齐视图未生成，原因：${view.warning}` : ''}。`)
   }
 
   if (log.length === 0) return success('redo-ledger compact: 没有可压缩的阶段。')
@@ -286,7 +299,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     'redo-ledger compact 完成：',
     ...log,
     `当前 totalTokens=${currentTokens}${threshold === null ? '' : `（阈值 ${threshold}）`}`,
-    '原文仍在会话日志中；v0.6-alpha 的 restore 还没有实现。',
+    '原文仍在会话日志中；可用 /redo-ledger restore <阶段编号> 做文本级恢复。',
   ].join('\n'))
 }
 
@@ -359,13 +372,15 @@ async function runRestore(ctx, invocation, state, action) {
   if (!found) {
     return fail(`redo-ledger restore: 没有找到阶段 #${stage.id}「${stage.name}」在当前 surface 上的归档 checkpoint（可能未压缩或已恢复）。`)
   }
-  const endSeq = nextStageStartSeq(state, stage.id) ?? stage.acceptedSeq
-  const transcript = collectStageTranscript(events, stage.startSeq, endSeq)
+  const shadowedSeqs = found.summary.data?.shadowedSeqs
+  const transcript = Array.isArray(shadowedSeqs) && shadowedSeqs.length > 0
+    ? collectTranscriptForSeqs(events, shadowedSeqs)
+    : collectStageTranscript(events, stage.startSeq, nextStageStartSeq(state, stage.id) ?? stage.acceptedSeq)
   if (!transcript.trim()) return fail('redo-ledger restore: 原始阶段的文本记录为空。')
 
   const restoreText = [
     `[redo-ledger restore] 用户要求取消阶段 #${stage.id}「${stage.name}」的压缩。`,
-    '下面把该阶段原始的用户/助手文本拼回成一条消息；这不是原始消息序列的逐条恢复，工具输出等未包含在内。',
+    '下面把该 checkpoint 遮蔽的原用户/助手文本拼回成一条消息；这不是原始消息序列的逐条恢复，工具输出等未包含在内。',
     '归档摘要仍留在 append-only 日志中；本消息替换当前 surface 上的那个 checkpoint。',
     '',
     transcript,
@@ -447,26 +462,31 @@ async function handleCommand(ctx, invocation, config) {
   ) {
     const stage = activeStageOf(state)
     if (stage?.accepted && stage.acceptedSeq === currentEvent.seq && stage.attempts.length >= 3) {
+      const cutoff = earlyAttemptCutoff(stage, stage.acceptedSeq)
+      const isEarly = cutoff !== undefined
+      const wantedScope = isEarly ? 'early' : 'stage'
+      const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1), checks: [] } : stage
       const cacheRoot = defaultViewRoot()
       const saved = await loadAlignmentView(cacheRoot, invocation.agent.session.id, stage.id, {
         startSeq: stage.startSeq,
         acceptedSeq: stage.acceptedSeq,
       })
-      if (saved) return success(`${result.output}\n阶段收口：对齐视图已有缓存。`)
+      if (saved && (saved.scope ?? 'stage') === wantedScope) return success(`${result.output}\n阶段收口：对齐视图已有缓存。`)
       try {
-        const transcript = collectStageTranscript(events, stage.startSeq, stage.acceptedSeq)
+        const transcript = collectStageTranscript(events, stage.startSeq, isEarly ? cutoff : stage.acceptedSeq)
         if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
         const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
-        const view = await generateView(ctx, invocation.agent, stage, stageNumber, transcript, invocation.signal)
+        const view = await generateView(ctx, invocation.agent, promptStage, stageNumber, transcript, invocation.signal, isEarly ? { early: true } : {})
         await saveAlignmentView(cacheRoot, {
           sessionId: invocation.agent.session.id,
           stageId: stage.id,
           stageName: stage.name,
           startSeq: stage.startSeq,
           acceptedSeq: stage.acceptedSeq,
+          scope: wantedScope,
           ...view,
         })
-        return success(`${result.output}\n阶段收口：已预生成并缓存对齐视图（${view.provider}/${view.model}）。`)
+        return success(`${result.output}\n阶段收口：已预生成并缓存${isEarly ? '较早废案' : '阶段'}对齐视图（${view.provider}/${view.model}）。`)
       } catch (error) {
         return success(`${result.output}\n阶段收口：对齐视图预生成失败，compact 时会重试：${messageOf(error)}`)
       }
