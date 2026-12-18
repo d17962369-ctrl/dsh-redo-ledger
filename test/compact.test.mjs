@@ -147,6 +147,15 @@ test('restore 默认走 sessionController.fork，创建精确回滚分支而不�
   assert.equal(h.events.at(-1).type, 'command/run')
 })
 
+test('同一会话有未闭合的 compaction 事务时 compact 拒绝并发写入', async () => {
+  const h = makeHarness(9000)
+  h.events.push({ seq: 88, type: 'compaction/start', data: { compactionId: 'other-running' } })
+  const result = await h.invoke(' compact --force')
+  assert.equal(result.kind, 'error', result.text)
+  assert.match(result.text, /未闭合的 compaction 事务/)
+  assert.equal(h.appends.length, 0)
+})
+
 test('compact 在阈值未到且无 --force 时不写任何事件', async () => {
   const h = makeHarness(5000)
   // harness returns total 5000 but contextWindow is 10000; threshold=8000 → no compaction.

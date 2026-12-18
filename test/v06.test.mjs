@@ -6,6 +6,7 @@ import {
   collectStageTranscript,
   isStageContentEvent,
   nextStageStartSeq,
+  openCompactionId,
   orderCompressibleStages,
   stageSurfaceNodes,
 } from '../v06.js'
@@ -138,4 +139,16 @@ test('later checklist reference raises normal importance to high, but a user ove
   state.stages[0] = { ...referenced, importance: 'low', importanceSetByUser: true }
   order = orderCompressibleStages(state)
   assert.equal(order.find((s) => s.id === 1)._importance, 'low')
+})
+
+test('an open compaction transaction blocks another compaction until its end', () => {
+  assert.equal(openCompactionId([
+    { type: 'compaction/start', data: { compactionId: 'a' } },
+    { type: 'compaction/end', data: { compactionId: 'a' } },
+  ]), null)
+  assert.equal(openCompactionId([
+    { type: 'compaction/start', data: { compactionId: 'a' } },
+    { type: 'compaction/end', data: { compactionId: 'a' } },
+    { type: 'compaction/start', data: { compactionId: 'b' } },
+  ]), 'b')
 })

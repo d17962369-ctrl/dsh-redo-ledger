@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.5**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.6**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ## 它真实实现了什么
@@ -70,6 +70,10 @@
 `contextWindow * thresholdRatio`（默认 0.8）并且存在合格旧阶段，就在进入该步前执行同一次压缩。
 `auto: false` 可关闭自动触发，`thresholdRatio` 是 cordis 配置项。
 
+并发保护：若会话日志里存在未闭合的 `compaction/start`（本插件或 DSH 自带 compaction），
+会拒绝再启动一次压缩，等它闭合；生成对齐视图前记录 surface 快照，异步生成期间
+surface 若发生变化就放弃这次替换，不写事务事件。
+
 执行时，插件会：
 
 1. 读取该阶段**较早废案区段**的原始对话：从 `stage` 命令到**最新一次 `redo` 命令**之前，用 user / assistant 文本；
@@ -104,7 +108,7 @@
 **尚未实现：**
 
 - 自动重要度目前只是后续阶段文本的名称/编号引用启发式，尚没有完整的依赖图、未解决依赖或“已被取代”判定；
-  官方 compaction 的完整协调也未完成；
+  与官方 compaction 已共享“未闭合事务”锁与 surface 快照保护，但还没有用它自己的 API 做更深的互斥/恢复协调；
 - 机械归档不是语义槽位对齐，只能作为无 LLM 时的 fallback。
 
 详见 [V0.6-SPEC.md](V0.6-SPEC.md)。
@@ -167,7 +171,7 @@ cmd /c npm test
 
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
 surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
-验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退。当前共 **29 项通过**。
+验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退。当前共 **31 项通过**。
 
 ## 与已有工作的关系
 

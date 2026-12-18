@@ -18,6 +18,7 @@ import {
   earlyAttemptCutoff,
   isStageContentEvent,
   nextStageStartSeq,
+  openCompactionId,
   orderCompressibleStages,
   stageSurfaceNodes,
 } from './v06.js'
@@ -132,6 +133,11 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
   const meter = getService(ctx, 'tokenMeter')
   if (!meter?.measure) {
     return fail('redo-ledger: 当前 profile 没有 tokenMeter 服务，无法测量上下文压力。')
+  }
+  const preEvents = await session.readEvents()
+  const openId = openCompactionId(preEvents)
+  if (openId !== null) {
+    return fail(`redo-ledger compact: 同一会话已有未闭合的 compaction 事务（${openId}），等它结束后再试。`)
   }
 
   let measure = meter.measure(session)

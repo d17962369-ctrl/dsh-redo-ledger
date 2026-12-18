@@ -75,6 +75,23 @@ export function isStageContentEvent(event) {
   return true
 }
 
+/**
+ * Return the id of a compaction/start that has no matching compaction/end.
+ * The shared transaction log is the lock between our compaction and DSH's
+ * built-in compaction service; if any transaction is open, we must not start
+ * another one on the same session.
+ */
+export function openCompactionId(events) {
+  const started = new Set()
+  const ended = new Set()
+  for (const event of events) {
+    if (event.type === 'compaction/start' && event.data?.compactionId !== undefined) started.add(event.data.compactionId)
+    if (event.type === 'compaction/end' && event.data?.compactionId !== undefined) ended.add(event.data.compactionId)
+  }
+  for (const id of started) if (!ended.has(id)) return id
+  return null
+}
+
 export function nextStageStartSeq(state, stageId) {
   const index = state.stages.findIndex((stage) => stage.id === stageId)
   if (index < 0 || index + 1 >= state.stages.length) return undefined
