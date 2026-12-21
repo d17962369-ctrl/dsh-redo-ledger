@@ -242,4 +242,68 @@ surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收�
 
 不是原创概念。DSH 社区已有上下文删除/恢复、按轮 fork、自动压缩检查点、`clear_mind` 等插件；在发布前请阅读 [DESIGN.md](DESIGN.md) 的 prior-art 段落。本插件只做一个较窄的、以**显式重做**为中心的台账流程。
 
+## 功能详述
+
+### 1. 显式重做台账
+
+`/redo-ledger` 提供 `stage`、`check`、`tick`、`untick`、`accept`、`redo`、`pin`、`importance`、`invariant`、`status` 与 `help`。`redo` 记录一次被否尝试，向模型发送当前阶段、历次废案反馈、生效验收清单和执行约束；它本身不删除、不摘要、不改写历史。
+
+### 2. 对齐归档压缩
+
+手动入口是 `/redo-ledger compact [--dry-run] [--force] [--mechanical]`；自动入口在 `agent/pre-step` 检查 `tokenMeter.measure(session).totalTokens` 是否超过 `contextWindow * thresholdRatio`（默认 0.8），有合格旧阶段时在下一步前压缩。
+
+- 候选：已验收、废案 ≥3、未 `pin`、非当前阶段；按重要度排序。
+- 粒度：**只替换最新一次尝试之前的较早废案**，最新一次尝试、当前阶段、验收上下文保留原文。
+- 阶段收口：`accept` 且废案 ≥3 时提前生成并缓存对齐视图；缓存带 `startSeq/acceptedSeq` 校验。
+- LLM 对齐视图要求保留证据、适用边界与未判定；失败时可退化到明确标记的 `mechanical` 机械归档，`--mechanical` 可显式走零 LLM 基线。
+- 默认要求至少 10% 的预估节省（`minSavingRatio` 可配），否则不替换。
+- 使用公开的 `compaction/start → compaction/summary → user/message replace → compaction/end` 事务；有未闭合事务锁和异步生成期间的 surface 快照保护。
+- 所有被替换原文一直保留在 append-only 日志中。
+
+### 3. 按需回查原文 `redo_ledger_recall`
+
+模型认为归档信息不足时主动调用的只读 agent 工具，不改会话、surface 或台账：
+
+- `{"stage":1}`：查看该阶段每次尝试和最终段的 seq 范围、消息数、字符数、feedback。
+- `{"stage":1,"attempt":2}`：读被第 2 次 redo 否决的尝试原文。
+- `{"stage":1,"startSeq":28,"endSeq":39}`：读指定 seq 区间（含端点）。
+- `{"stage":1,"query":"关键词"}`：在该阶段原文内检索；先字面匹配，0 条时自动用有界编辑距离近似匹配并标 `近似 NN%`。
+- `{"query":"只读点验"}`：省略 `stage`，一次检索**当前会话所有已登记阶段的原文**。
+
+命中会带阶段、尝试/最终段（旧稿或最终候选）、seq、角色；多段同时命中时工具会提示按上下文选择。单次返回上限约 8,000 字符；模糊回退不做语义搜索或同义词扩展。
+
+### 4. 恢复
+
+- `/redo-ledger restore <阶段编号>`：默认调用 `sessionController.fork`，从 compact 命令前切出**精确全史分支**，逐条保留消息、工具输出和命令记录；原压缩会话不变。
+- `/redo-ledger restore <阶段编号> --text`：在当前会话把 checkpoint 换成一条拼回的原文文本消息。
+- 两种方式都不删除原日志或原 compaction 事件。
+
+### 5. 实测与当前边界
+
+- 43 项测试通过；在真实 DSH 会话验证了手动/自动压缩、`restore`、按需 recall，以及被压缩后模型**自主**调用 `redo_ledger_recall`。
+- Round 16 五名评审匿名盲评：alpha.8 对齐归档 7.80、全史 7.93、机械基线 5.20；归档相对全史在噪声内基本打平，主要价值是压缩上下文（约 80.6%）。
+- D4 长对话 recall 对照：无回查 0/4，有回查 4/4。
+- 仍是 alpha：没有自动检测摘要错误并自动回查、没有完整依赖图/取代关系判定，模糊回退只做字面近似。
+
+## 参考文献
+
+以下论文用于提出假设和设计取舍，不代表本插件复现论文效果；逐项取舍见 [LITERATURE.md](LITERATURE.md)。
+
+1. *What Compression Preserves: Instruction Survival in Long-Horizon LLM Agents*（NeurIPS 2026 FAST Workshop poster）— 启发早期约束被重复更稳，对应 `invariant` 与归档末尾重申。  
+   https://neurips.cc/virtual/2026/loc/paris/176245
+2. *When Summaries Distort Decisions: Information Fidelity in LLM-Compressed Financial Analysis*（EMNLP 2026 Industry）— 启发摘要可能丢掉限定条件，对应 prompt v3 的「适用 / 前提与例外」。  
+   https://aclanthology.org/2026.emnlp-industry.232/
+3. *The Complexity Trap: Simple Observation Masking Is as Efficient as LLM Summarization for Agent Context Management*（arXiv:2508.21433）— 启发要有零 LLM 的简单基线，对应 `compact --mechanical`。  
+   https://arxiv.org/abs/2508.21433
+4. *HiAgent: Hierarchical Working Memory Management for Solving Long-Horizon Agent Tasks with Large Language Model*（ACL 2025）— 启发按阶段组织记忆边界。  
+   https://aclanthology.org/2025.acl-long.1575/
+5. RECOMP（ICLR 2024）— 启发压缩只在有增益时加入，对应最低 10% 预估节省门槛。  
+   https://proceedings.iclr.cc/paper_files/paper/2024/hash/bda88ed2892f5e61c9a9bf215c566913-Abstract-Conference.html
+6. *Lost in the Middle: How Language Models Use Long Contexts*（TACL 2024）— 启发把清单与永久约束作为原文附录放在摘要之后。  
+   https://aclanthology.org/2024.tacl-1.9/
+7. *Prompt Compression for LLMs: A Survey*（NAACL 2025）— 背景与替代方案参考。  
+   https://aclanthology.org/2025.naacl-long.368/
+8. *A Survey on the Memory Mechanism of LLM-based Agents*（ACM TOIS 2025）— 背景参考。  
+   https://dl.acm.org/doi/full/10.1145/3748302
+
 MIT License。
