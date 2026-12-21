@@ -41,5 +41,10 @@
 - v0.6.0-alpha.7：prompt v2，证据规则；把验收清单原文追加到 checkpoint。
 - v0.6.0-alpha.8：prompt v3 的“适用/前提与例外”；`invariant` 永久硬约束及压缩后重申；
   `--mechanical` masking 基线；默认最低 10% 节省门槛。
+- v0.6.0-alpha.9：新增只读回查工具 `redo_ledger_recall`（按阶段/attempt/seq/query 读 append-only 原文）。
+- v0.6.0-alpha.10：query 命中标注旧尝试/最终段，并在多版本同时命中时提示按上下文选择。
+- v0.6.0-alpha.11：省略 stage 的全会话原文 query；alpha.12：字面 0 命中时自动做有界编辑距离模糊回退。
+  这些回查能力是本插件按“全文留日志、上下文默认读归档、需要时人工/模型回查”的架构自行实现的，
+  不是上表某篇论文的直接实现。
 
 本文件是设计来源记录，不是系统提示，也不会注入模型上下文。
