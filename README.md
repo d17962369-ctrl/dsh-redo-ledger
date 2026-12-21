@@ -6,6 +6,14 @@
 当前版本 **v0.6.0-alpha.8**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
+### 信息架构：全文存日志，上下文默认看归档
+
+1. **全文永不删除**：历史消息、工具输出和 compaction 摘要都留在 append-only 会话日志里。
+2. **模型默认只读当前 surface**：已验收旧阶段在 surface 上被替换为对齐归档（视图 + 原样追加的验收清单/永久约束）；最新废案、当前阶段仍保留原文。
+3. **上下文统计只看当前 surface**：`tokenMeter.measure(session)` / `contextPressure(session)` 不计被替换到日志里的原文；日志大小不是上下文占用。
+4. **需要查证时手动 restore**：默认 `sessionController.fork` 从压缩前 seq 切出精确全史分支，原压缩会话不变；`--text` 是在当前会话把 checkpoint 换回一条原文文本消息的应急回退。
+5. **自动发现摘要错误并自动回查全文尚未实现**，属于后续增强。
+
 ## 它真实实现了什么
 
 命令：`/redo-ledger`（中间是连字符）
