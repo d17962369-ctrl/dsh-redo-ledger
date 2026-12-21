@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   buildAlignmentPrompt,
   buildChecklistAppendix,
+  buildInvariantsAppendix,
   buildMechanicalView,
   collectStageTranscript,
   isStageContentEvent,
@@ -104,7 +105,10 @@ test('alignment prompt includes feedback, checklist, transcript, and no-inventio
   assert.match(prompt, /不要编造原因/)
   assert.match(prompt, /每个“违”和“共同错误”都必须附可核对的证据/)
   assert.match(prompt, /证据：用户反馈第 N 条/)
-  assert.equal(VIEW_PROMPT_VERSION, 2)
+  assert.match(prompt, /适用：<版本或阶段范围>/)
+  assert.match(prompt, /前提\/例外：<原文条件>/)
+  assert.match(prompt, /## 适用边界与未判定/)
+  assert.equal(VIEW_PROMPT_VERSION, 3)
 })
 
 test('mechanical view is explicitly not semantic alignment', () => {
@@ -112,6 +116,7 @@ test('mechanical view is explicitly not semantic alignment', () => {
   assert.match(view, /不是语义对齐/)
   assert.match(view, /第 1 次：原因一/)
   assert.match(view, /最后的答案/)
+  assert.match(view, /适用边界与未判定/)
 })
 
 test('early-attempt prompt keeps checklist and excludes the kept latest attempt or acceptance', () => {
@@ -162,4 +167,16 @@ test('an open compaction transaction blocks another compaction until its end', (
     { type: 'compaction/end', data: { compactionId: 'a' } },
     { type: 'compaction/start', data: { compactionId: 'b' } },
   ]), 'b')
+})
+
+test('permanent invariants are replayed verbatim in the archive appendix', () => {
+  assert.equal(buildInvariantsAppendix({ invariants: [] }), '')
+  const appendix = buildInvariantsAppendix({ invariants: [
+    { text: '写停不得超过同一 T0 的 30 分钟硬上限' },
+    { text: '不得丢失任何已确认订单' },
+  ] })
+  assert.match(appendix, /## 永久硬约束（原文，权威）/)
+  assert.match(appendix, /写停不得超过同一 T0 的 30 分钟硬上限/)
+  assert.match(appendix, /不得丢失任何已确认订单/)
+  assert.match(appendix, /不是模型摘要/)
 })

@@ -19,18 +19,20 @@ export const HELP_TEXT = [
   '/redo-ledger accept [备注]           验收通过（需要清单全部已勾选）',
   '/redo-ledger pin [on|off]            标记/取消当前阶段为重点（不参与自动/手动压缩）',
   '/redo-ledger importance <low|normal|high>  设置当前阶段的重要度（用于压缩顺序）',
+  '/redo-ledger invariant <要求原文>    记录永久硬约束；每次压缩后随归档原样重申',
   '/redo-ledger redo [反馈]             记录一次作废尝试，并发送重做提示',
-  '/redo-ledger compact [--dry-run] [--force]  对历史阶段做一次压缩检查（v0.6 alpha）',
+  '/redo-ledger compact [--dry-run] [--force] [--mechanical]  对历史阶段做一次压缩检查（v0.6 alpha）',
   '/redo-ledger restore <阶段编号> [--text]  默认创建精确回滚分支；--text 只做文本拼回',
   '/redo-ledger help                    显示本说明',
   '',
   'redo 不会删除上下文；它只记录台账并发送一个显式重做提示。',
-  'compact 是 v0.6 alpha 的显式压缩入口；--dry-run 只报告，--force 无条件执行。',
+  'compact 是 v0.6 alpha 的显式压缩入口；--dry-run 只报告，--force 无条件执行；',
+  '--mechanical 不调用 LLM，使用机械归档作为 masking 基线。',
   '状态来自本会话的 command/run 记录，不新增会话事件类型。',
 ].join('\n')
 
 export function createLedgerState() {
-  return { nextStageId: 1, stages: [], activeId: null }
+  return { nextStageId: 1, stages: [], activeId: null, invariants: [] }
 }
 
 /** Return the active stage object, if any. */
@@ -89,10 +91,17 @@ function formatAttempts(stage) {
 }
 
 export function renderStatus(state) {
+  const invariants = state.invariants ?? []
+  const invariantLines = []
+  if (invariants.length > 0) {
+    invariantLines.push('', '永久硬约束（原文，不参与摘要）：')
+    invariants.forEach((item, index) => invariantLines.push(`  ${index + 1}. ${typeof item === 'string' ? item : item.text}`))
+  }
   if (state.stages.length === 0) {
     return [
       'redo-ledger · 还没有阶段。',
       '用 /redo-ledger stage <阶段名> 开始；也可以直接 /redo-ledger redo [反馈]。',
+      ...invariantLines,
     ].join('\n')
   }
 
@@ -106,6 +115,8 @@ export function renderStatus(state) {
       + `${stage.pinned ? ' · ★重点' : ''} · 废案 ${stage.attempts.length} · 清单 ${done}/${stage.checks.length}`,
     )
   }
+
+  lines.push(...invariantLines)
 
   const stage = activeStageOf(state)
   if (stage !== null) {
@@ -214,6 +225,21 @@ export function applyLedgerCommand(state, rawInput) {
       return ok(`阶段 #${stage.id}「${stage.name}」的重要度已设为 ${value}。压缩候选会按 low → normal → high 排序；pin 仍是独立硬保护。`)
     }
 
+    case 'invariant': {
+      state.invariants ??= []
+      if (!argumentLine || argumentLine.toLowerCase() === 'list') {
+        const lines = ['永久硬约束（原文，不参与摘要）：']
+        if (state.invariants.length === 0) lines.push('（还没有。用 /redo-ledger invariant <要求原文> 添加）')
+        else state.invariants.forEach((item, index) => lines.push(`${index + 1}. ${item.text}`))
+        return ok(lines.join('\n'))
+      }
+      if (state.invariants.some((item) => item.text === argumentLine)) {
+        return fail('这条永久硬约束已经记录过了。')
+      }
+      state.invariants.push({ text: argumentLine })
+      return ok(`已记录永久硬约束 #${state.invariants.length}：${argumentLine}（原文保存；每次压缩后的归档都会重申它）。`)
+    }
+
     case 'redo': {
       const stage = ensureActive(state)
       const feedback = argumentLine
@@ -238,6 +264,7 @@ export function applyLedgerCommand(state, rawInput) {
           type: 'compact',
           dryRun: /\s--dry-run(?:\s|$)/.test(` ${argumentLine} `),
           force: /\s--force(?:\s|$)/.test(` ${argumentLine} `),
+          mechanical: /\s--mechanical(?:\s|$)/.test(` ${argumentLine} `),
         },
       })
 
@@ -323,6 +350,11 @@ export function renderRedoPrompt(state) {
     stage.attempts.forEach((attempt, index) => {
       lines.push(`${index + 1}. ${attempt.feedback || '（用户未说明原因）'}`)
     })
+  }
+
+  if ((state.invariants ?? []).length > 0) {
+    lines.push('', '永久硬约束（原文，不参与摘要；任何阶段都必须遵守）：')
+    state.invariants.forEach((item, index) => lines.push(`${index + 1}. ${item.text}`))
   }
 
   lines.push('', '当前生效的验收清单：')

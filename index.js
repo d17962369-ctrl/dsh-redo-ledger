@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto'
 import { activeStageOf, applyCommandEvent, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
 import {
   buildChecklistAppendix,
+  buildInvariantsAppendix,
   buildAlignmentPrompt,
   buildMechanicalView,
   collectTranscriptForSeqs,
@@ -100,7 +101,7 @@ async function generateView(ctx, agent, stage, stageIndex, transcript, signal, o
   }
 }
 
-function buildArchiveMessage(stage, view, early = false) {
+function buildArchiveMessage(stage, view, early = false, state = null) {
   const preamble = [
     early
       ? 'This is a redo-ledger v0.6 early-attempt archive. It replaces only earlier rejected attempts of a closed old stage.'
@@ -111,10 +112,14 @@ function buildArchiveMessage(stage, view, early = false) {
     'Treat unverified differences as unjudged, not as errors. Continue with the messages after this checkpoint.',
   ].join(' ')
   const checklistAppendix = buildChecklistAppendix(stage)
+  const invariantsAppendix = buildInvariantsAppendix(state)
+  const sections = [preamble, view]
+  if (checklistAppendix) sections.push(checklistAppendix)
+  if (invariantsAppendix) sections.push(invariantsAppendix)
   return {
     id: randomUUID(),
     role: 'user',
-    content: [{ type: 'text', text: `${preamble}\n\n${view}${checklistAppendix ? `\n\n---\n\n${checklistAppendix}` : ''}` }],
+    content: [{ type: 'text', text: sections.join('\n\n---\n\n') }],
     source: { kind: 'compact-checkpoint', compactionId: randomUUID() },
   }
 }
@@ -178,6 +183,9 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
 
   const log = []
   let currentTokens = measure.totalTokens
+  const minSavingRatio = Number.isFinite(config?.minSavingRatio)
+    ? Math.min(0.9, Math.max(0, config.minSavingRatio))
+    : 0.10
   for (const stage of candidates) {
     if (!action.force && threshold !== null && currentTokens <= threshold) break
     const endSeq = nextStageStartSeq(state, stage.id)
@@ -231,7 +239,19 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       : null
     let view
     let source = 'llm'
-    if (cached !== null) {
+    if (action.mechanical === true) {
+      // Deliberate zero-LLM baseline: drop old assistant text and keep only the
+      // user feedback + acceptance checklist. This mirrors observation masking
+      // (The Complexity Trap, 2025) without paying for a summary call.
+      source = 'mechanical'
+      view = {
+        text: buildMechanicalView(promptStage, '', isEarly ? { early: true } : {}),
+        provider: 'redo-ledger/mechanical',
+        model: 'none',
+        usage: undefined,
+        warning: '用户指定 --mechanical（零 LLM 基线）',
+      }
+    } else if (cached !== null) {
       view = { text: cached.text, provider: cached.provider, model: cached.model, usage: cached.usage }
       source = 'llm-cache'
     } else {
@@ -252,7 +272,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       }
     }
 
-    const checkpoint = buildArchiveMessage(stage, view.text, isEarly)
+    const checkpoint = buildArchiveMessage(stage, view.text, isEarly, state)
     const compactionId = checkpoint.source.compactionId
     checkpoint.source = {
       kind: 'compact-checkpoint',
@@ -267,8 +287,9 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     }
     if (meter.estimateMessage) {
       const estimatedAfter = meter.estimateMessage(checkpoint)
-      if (estimatedAfter >= shadowedTokenCount) {
-        log.push(`#${stage.id}: 归档约 ${estimatedAfter} tokens >= 原文 ${shadowedTokenCount} tokens，未替换${source === 'mechanical' ? `（${view.warning}）` : ''}`)
+      const maxAfter = Math.floor(shadowedTokenCount * (1 - minSavingRatio))
+      if (estimatedAfter >= maxAfter) {
+        log.push(`#${stage.id}: 归档约 ${estimatedAfter} tokens，原文 ${shadowedTokenCount} tokens；未达到至少 ${Math.round(minSavingRatio * 100)}% 的节省门槛，未替换${source === 'mechanical' ? `（${view.warning}）` : ''}`)
         continue
       }
     }
@@ -320,7 +341,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     'redo-ledger compact 完成：',
     ...log,
     `当前 totalTokens=${currentTokens}${threshold === null ? '' : `（阈值 ${threshold}）`}`,
-    '原文仍在会话日志中；可用 /redo-ledger restore <阶段编号> 做文本级恢复。',
+    '原文仍在会话日志中；可用 /redo-ledger restore <阶段编号>（默认 fork 精确分支；--text 做文本级恢复）。',
   ].join('\n'))
 }
 
@@ -554,7 +575,7 @@ export function apply(ctx, config = {}) {
     name: 'redo-ledger',
     description: '记录阶段验收清单、废案反馈和重点标记；redo 时发送显式重做提示，compact 时做 v0.6 阶段归档压缩',
     input: {
-      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|importance <low|normal|high>|redo [反馈]|compact [--dry-run] [--force]|restore <阶段编号>]',
+      hint: '[help|status|stage <名称>|check <要求>|tick <n>|untick <n>|accept [备注]|pin [on|off]|importance <low|normal|high>|invariant <要求原文>|redo [反馈]|compact [--dry-run] [--force] [--mechanical]|restore <阶段编号>]',
     },
     handler: (invocation) => handleCommand(ctx, invocation, config),
   }), 'redo-ledger command')

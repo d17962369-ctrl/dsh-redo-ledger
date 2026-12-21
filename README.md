@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.7**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.8**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ## 它真实实现了什么
@@ -20,8 +20,9 @@
 /redo-ledger accept [备注]
 /redo-ledger pin [on|off]
 /redo-ledger importance <low|normal|high>
+/redo-ledger invariant <要求原文>
 /redo-ledger redo [反馈]
-/redo-ledger compact [--dry-run] [--force]
+/redo-ledger compact [--dry-run] [--force] [--mechanical]
 /redo-ledger restore <阶段编号> [--text]
 ```
 
@@ -52,6 +53,7 @@
 - `redo` 记录一次被用户否决的尝试（反馈可空），重置验收项的勾选状态，并向模型发送重做提示。
 - `pin on/off` 记录“重点阶段”保护：pin 阶段不会进入本插件的自动/手动压缩候选；但不会阻止 DSH 自带 compaction。
 - `importance <low|normal|high>` 手动设置阶段重要度；压缩候选按 low → normal → high 排序，pin 仍是独立的硬保护。
+- `invariant <要求原文>` 记录永久硬约束（不依赖阶段，不参与摘要）；`compact` 的每条归档都会原样重申它。
 - 未手动设置时，若**后续阶段**的验收清单、验收备注或废案反馈提到了本阶段名称或编号（如 `认证方案`、`#1`），
   会自动把本阶段重要度保守提升为 `high`；用户手动设置的值永远优先。
 - `redo` **不删除、不摘要、不替换**任何历史消息，也不自行生成“对齐视图”；它只是显式重做请求 + 台账卡片。这符合当前方案中“默认保留原文”的结论。
@@ -64,11 +66,14 @@
 /redo-ledger compact --dry-run  报告压力、阈值和候选，不写任何东西
 /redo-ledger compact            只有超过阈值（默认 contextWindow 的 80%）才压
 /redo-ledger compact --force    无视阈值，手动压一个候选（用于验证）
+/redo-ledger compact --mechanical  不调用 LLM，生成确定性的旧回答丢弃基线（masking baseline）
 ```
 
 自动触发：插件在 `agent/pre-step` 检查 `tokenMeter.measure(session).totalTokens`；如果超过
 `contextWindow * thresholdRatio`（默认 0.8）并且存在合格旧阶段，就在进入该步前执行同一次压缩。
 `auto: false` 可关闭自动触发，`thresholdRatio` 是 cordis 配置项。
+`minSavingRatio`（默认 0.10）是写入压缩前要求的最低预估节省比例；达不到就跳过并报告。该门槛是
+本实现的保守设置，不是文献效应量。
 
 并发保护：若会话日志里存在未闭合的 `compaction/start`（本插件或 DSH 自带 compaction），
 会拒绝再启动一次压缩，等它闭合；生成对齐视图前记录 surface 快照，异步生成期间
@@ -85,13 +90,19 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 4. 用新归档替换**较早废案的 surface 段**；**最新一次尝试的全文及之后的所有节点原样保留**；
 5. 打印压缩前后 `totalTokens`，并标注 `(llm)` 或 `(mechanical)`。
 
-对齐视图 prompt v2（`VIEW_PROMPT_VERSION=2`）强制的两项规则：
+对齐视图 prompt v3（`VIEW_PROMPT_VERSION=3`）强制的规则：
 
 - 每个“违”或“共同错误”必须附 `证据：用户反馈第 N 条：…` 或 `证据：验收清单第 N 条：…`；
   找不到直接证据时只能标“未判定”，不得编造证据。
 - 验收清单不交给 LLM 改写：`buildChecklistAppendix()` 把阶段 `checks` 原文作为独立附录
   强制追加到每条 checkpoint（对齐视图末尾），并注明“与视图冲突时以清单原文为准”。
-  旧版本生成的视图缓存因缺少 `promptVersion=2` 会自动失效。
+- 每个结论带 `适用：<版本/范围>` 与 `前提/例外：<原文条件>`，必须保留原文的时间、数字、否定词和限定语；
+  最后一节固定为「适用边界与未判定」。
+- 永久硬约束用独立命令记录，`buildInvariantsAppendix()` 原样追加到每条 checkpoint 末尾（不是模型摘要）。
+  旧版本生成的视图缓存因 `promptVersion` 不是 3 会自动失效。
+
+文献来源、采用了什么/没采用什么，见 [LITERATURE.md](LITERATURE.md)。这些是设计启发，
+不等于已经证明本插件有效；真实对照结果仍以实验记录为准。
 
 阶段收口：`accept` 成功且该阶段有 >=3 次废案时，会当场尝试生成并缓存对齐视图到
 `$DSH_HOME/redo-ledger/views/<session>/<stage>.json`。`compact` 优先读取该缓存；
@@ -132,7 +143,7 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 
 修复过的真实缺陷：command/run 已包含当前命令时被重复应用；一次压缩后，系统提示刷新/旧摘要占高位 seq 导致 numeric seq 范围选错。当前实现排除系统消息和旧 checkpoint，并要求所选节点在 surface 中连续。
 
-这验证了**手动压缩与自动 pre-step 触发的链路真实可执行**；Round 13 做了每臂 n=2 的探索性对照（非匿名，7.5/9），严格盲评仍未做。
+这验证了**手动压缩与自动 pre-step 触发的链路真实可执行**。Round 14 的匿名盲评（每臂 3 份、2 名评审）中，旧对齐视图 7.33/9，全史 7.67/9；Round 15 加上 prompt v2 证据规则与验收清单附录后仍为 7.00 vs 全史 8.00，没有测出质量提升。详见 `../experiments/context-rewind-pilot/round15-v2-effect/report.md`。
 
 ### 状态放在哪里
 
@@ -179,7 +190,8 @@ cmd /c npm test
 
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
 surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
-验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退。当前共 **31 项通过**。
+验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退、invariant 原文附录与
+`--mechanical` 基线。当前共 **35 项通过**。
 
 ## 与已有工作的关系
 

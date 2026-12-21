@@ -202,3 +202,22 @@ test('fold records the seq of each redo so early-attempt compaction can keep the
   assert.equal(s.startSeq, 3)
   assert.deepEqual(s.attempts.map((a) => a.startSeq), [7, 11])
 })
+
+test('invariants are stored verbatim, shown, deduplicated, and survive fold', () => {
+  const state = createLedgerState()
+  const added = run(state, 'invariant 写停不得超过同一 T0 的 30 分钟硬上限')
+  assert.equal(added.ok, true)
+  assert.equal(state.invariants.length, 1)
+  assert.match(renderStatus(state), /永久硬约束/)
+  assert.match(renderStatus(state), /同一 T0 的 30 分钟硬上限/)
+  assert.equal(run(state, 'invariant 写停不得超过同一 T0 的 30 分钟硬上限').ok, false)
+  assert.match(run(state, 'invariant list').output, /同一 T0/)
+  run(state, 'stage 设计')
+  assert.match(renderRedoPrompt(state), /永久硬约束（原文，不参与摘要；任何阶段都必须遵守）/)
+  assert.match(renderRedoPrompt(state), /同一 T0 的 30 分钟硬上限/)
+
+  const folded = foldLedgerFromEvents([
+    { seq: 3, type: 'command/run', data: { name: 'redo-ledger', args: ' invariant 不得丢失已确认订单' } },
+  ])
+  assert.deepEqual(folded.invariants, [{ text: '不得丢失已确认订单' }])
+})

@@ -87,7 +87,7 @@ function makeHarness(totalTokens = 9000) {
   }
   apply(ctx, { thresholdRatio: 0.8 })
   return {
-    definition, agent, appends, session, events, forkCalls,
+    definition, agent, appends, session, events, forkCalls, ctx,
     invoke: (rawInput) => {
       // The real command registry appends command/run before calling the handler.
       const commandId = `cmd-${++commandCount}`
@@ -99,6 +99,8 @@ function makeHarness(totalTokens = 9000) {
 
 test('compact --force 用自定义 view 做完整替换事务（不是 official compactRegion）', async () => {
   const h = makeHarness(9000)
+  const inv = await h.invoke(' invariant 不得丢失已确认订单')
+  assert.equal(inv.kind, 'success', inv.text)
   const result = await h.invoke(' compact --force')
   assert.equal(result.kind, 'success', result.text)
   assert.deepEqual(h.appends.map((e) => e.type), ['compaction/start', 'compaction/summary', 'user/message', 'compaction/end'])
@@ -117,6 +119,8 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   assert.match(message.data.content[0].text, /阶段验收清单（原样保留，权威）/)
   assert.match(message.data.content[0].text, /\[x\] 要求一/)
   assert.match(message.data.content[0].text, /\[x\] 要求二/)
+  assert.match(message.data.content[0].text, /永久硬约束（原文，权威）/)
+  assert.match(message.data.content[0].text, /不得丢失已确认订单/)
   assert.deepEqual(message.opts.surfaceOp, { op: 'replace', startSeq: 2.5, endSeq: 4.5 })
   assert.deepEqual(message.opts.sourceEventSeqs, [100, 101, 2.5, 3.5, 4.5])
   assert.equal(h.session.surface.nodes.length, 1)
@@ -133,6 +137,32 @@ test('compact --force 用自定义 view 做完整替换事务（不是 official 
   assert.match(last.data.content[0].text, /原用户\/助手文本拼回/)
   assert.match(last.data.content[0].text, /测试任务/)
   assert.match(last.data.content[0].text, /测试回答/)
+})
+
+test('compact --mechanical 是不调用 LLM 的确定性 masking 基线', async () => {
+  const h = makeHarness(9000)
+  const originalGet = h.ctx.get
+  let llmCalls = 0
+  h.ctx.get = (key) => key === 'llm'
+    ? { stream() { llmCalls += 1; throw new Error('must not be called') } }
+    : originalGet(key)
+  const result = await h.invoke(' compact --force --mechanical')
+  assert.equal(result.kind, 'success', result.text)
+  assert.equal(llmCalls, 0)
+  assert.equal(h.appends[1].data.provider, 'redo-ledger/mechanical')
+  assert.match(h.appends[2].data.content[0].text, /适用边界与未判定/)
+  assert.match(result.text, /mechanical/)
+})
+
+test('压缩节省不足默认 10% 时跳过，不写任何 compaction 事件', async () => {
+  const h = makeHarness(9000)
+  const huge = '硬'.repeat(30000)
+  const inv = await h.invoke(` invariant ${huge}`)
+  assert.equal(inv.kind, 'success', inv.text)
+  const result = await h.invoke(' compact --force --mechanical')
+  assert.equal(result.kind, 'success', result.text)
+  assert.match(result.text, /未达到至少 10% 的节省门槛/)
+  assert.equal(h.appends.length, 0)
 })
 
 test('restore 默认走 sessionController.fork，创建精确回滚分支而不改当前 surface', async () => {

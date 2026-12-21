@@ -4,7 +4,7 @@
  * index.js so the selection/transcript helpers can be tested separately.
  */
 
-export const VIEW_PROMPT_VERSION = 2
+export const VIEW_PROMPT_VERSION = 3
 
 /**
  * Explainable, conservative reference lookup: a later stage's checklist,
@@ -186,6 +186,8 @@ export function buildAlignmentPrompt(stage, stageIndex, transcript, options = {}
     early
       ? '7. 只包含：被否决尝试与原因（分点）、仍生效的硬约束、未判定项。不要编造“已验收成功方案”或验收结论——它们不在本输入内。'
       : '7. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
+    '8. 每个方案、做法或“违”的结论都必须带「适用：<版本或阶段范围>」和「前提/例外：<原文条件>」；原文中的时间、数字、否定词和限定语（例如“同一 T0”“不得重计”“仅在某条件下”）必须保留，不能为了简短而只留下命令式结论。没有直接证据时写“未判定”，不要补造前提。',
+    '9. 最后一节必须叫“## 适用边界与未判定”，列出：只适用于旧版本的做法、相互冲突的说法、缺少证据的前提。若某项对所有版本无条件成立，也明确写“适用：全部版本；前提/例外：未记录”。',
     '',
     `阶段编号：${stage.id}`,
     `阶段名：${stage.name}`,
@@ -218,6 +220,9 @@ export function buildMechanicalView(stage, lastAssistantText = '', options = {})
     '',
     '### 用户否决反馈（分点）',
     ...stage.attempts.map((attempt, i) => `- 第 ${i + 1} 次：${attempt.feedback || '（用户没有填写反馈）'}`),
+    '',
+    '### 适用边界与未判定',
+    '- 未判定：本机械归档只摘录用户反馈原文，不推导各做法的前提、例外或版本适用范围。',
   ]
   if (early) return lines.join('\n')
   if (lastAssistantText.trim()) {
@@ -239,5 +244,24 @@ export function buildChecklistAppendix(stage) {
     ...checks.map((item, i) => `${i + 1}. [${item.done ? 'x' : ' '}] ${item.text}`),
     '',
     '以上清单是阶段验收时用户批准的硬约束，未做摘要改写；若与上面的对齐视图或概括冲突，以本清单原文为准。',
+  ].join('\n')
+}
+
+/**
+ * Permanent hard constraints are stored separately from stage checklists and
+ * are replayed verbatim in every archive checkpoint. They must never depend
+ * on an LLM summary; this is the "always restated invariant" register.
+ */
+export function buildInvariantsAppendix(state) {
+  const invariants = Array.isArray(state?.invariants) ? state.invariants : []
+  const texts = invariants
+    .map((item) => (typeof item === 'string' ? item : item?.text))
+    .filter((text) => typeof text === 'string' && text.trim().length > 0)
+  if (texts.length === 0) return ''
+  return [
+    '## 永久硬约束（原文，权威）',
+    ...texts.map((text, index) => `${index + 1}. ${text}`),
+    '',
+    '以上是用户设为永久的硬约束，每次压缩后的归档都会原样重申；不是模型摘要。若与上面的对齐视图或概括冲突，以本段原文为准。',
   ].join('\n')
 }
