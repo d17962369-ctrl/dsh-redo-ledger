@@ -143,7 +143,7 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 
 修复过的真实缺陷：command/run 已包含当前命令时被重复应用；一次压缩后，系统提示刷新/旧摘要占高位 seq 导致 numeric seq 范围选错。当前实现排除系统消息和旧 checkpoint，并要求所选节点在 surface 中连续。
 
-这验证了**手动压缩与自动 pre-step 触发的链路真实可执行**。Round 14 的匿名盲评（每臂 3 份、2 名评审）中，旧对齐视图 7.33/9，全史 7.67/9；Round 15 加上 prompt v2 证据规则与验收清单附录后仍为 7.00 vs 全史 8.00，没有测出质量提升。详见 `../experiments/context-rewind-pilot/round15-v2-effect/report.md`。
+这验证了**手动压缩与自动 pre-step 触发的链路真实可执行**。Round 14 的匿名盲评（每臂 3 份、2 名评审）中，旧对齐视图 7.33/9，全史 7.67/9；Round 15 加上 prompt v2 证据规则与验收清单附录后仍为 7.00 vs 全史 8.00，没有测出质量提升。Round 16 测 alpha.8（prompt v3 + 不变量 + 机械基线）：alpha.8 **7.83**、机械归档 **5.50**、全史 **8.33**；归档压缩约 80.6%。alpha.8 仍没有超过全史。详见 `../experiments/context-rewind-pilot/round16-alpha8-effect/report.md`。
 
 ### 状态放在哪里
 
