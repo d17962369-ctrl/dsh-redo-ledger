@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import { activeStageOf, applyCommandEvent, foldLedgerFromEvents, renderRedoPrompt } from './ledger.js'
 import {
+  buildChecklistAppendix,
   buildAlignmentPrompt,
   buildMechanicalView,
   collectTranscriptForSeqs,
@@ -21,6 +22,7 @@ import {
   openCompactionId,
   orderCompressibleStages,
   stageSurfaceNodes,
+  VIEW_PROMPT_VERSION,
 } from './v06.js'
 import { defaultViewRoot, loadAlignmentView, saveAlignmentView } from './view-cache.js'
 
@@ -108,10 +110,11 @@ function buildArchiveMessage(stage, view, early = false) {
       : 'The original session log is preserved and this node is derived from that stage only.',
     'Treat unverified differences as unjudged, not as errors. Continue with the messages after this checkpoint.',
   ].join(' ')
+  const checklistAppendix = buildChecklistAppendix(stage)
   return {
     id: randomUUID(),
     role: 'user',
-    content: [{ type: 'text', text: `${preamble}\n\n${view}` }],
+    content: [{ type: 'text', text: `${preamble}\n\n${view}${checklistAppendix ? `\n\n---\n\n${checklistAppendix}` : ''}` }],
     source: { kind: 'compact-checkpoint', compactionId: randomUUID() },
   }
 }
@@ -204,7 +207,7 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
     const shadowedTokenCount = surface.reduce((sum, seq) => sum + (heuristicBySeq.get(seq) ?? 0), 0)
     const transcript = collectStageTranscript(events, stage.startSeq, selectEnd)
     const stageNumber = state.stages.findIndex((item) => item.id === stage.id) + 1
-    const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1), checks: [] } : stage
+    const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1) } : stage
     const wantedScope = isEarly ? 'early' : 'stage'
 
     const cacheRoot = defaultViewRoot()
@@ -215,12 +218,17 @@ async function runCompaction(ctx, invocation, state, action, config, turn = null
       startSeq: stage.startSeq,
       acceptedSeq: stage.acceptedSeq,
       scope: wantedScope,
+      promptVersion: VIEW_PROMPT_VERSION,
     }
     const loaded = await loadAlignmentView(cacheRoot, session.id, stage.id, {
       startSeq: stage.startSeq,
       acceptedSeq: stage.acceptedSeq,
     })
-    const cached = loaded !== null && (loaded.scope ?? 'stage') === wantedScope ? loaded : null
+    const cached = loaded !== null
+      && (loaded.scope ?? 'stage') === wantedScope
+      && loaded.promptVersion === VIEW_PROMPT_VERSION
+      ? loaded
+      : null
     let view
     let source = 'llm'
     if (cached !== null) {
@@ -506,13 +514,15 @@ async function handleCommand(ctx, invocation, config) {
       const cutoff = earlyAttemptCutoff(stage, stage.acceptedSeq)
       const isEarly = cutoff !== undefined
       const wantedScope = isEarly ? 'early' : 'stage'
-      const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1), checks: [] } : stage
+      const promptStage = isEarly ? { ...stage, attempts: stage.attempts.slice(0, -1) } : stage
       const cacheRoot = defaultViewRoot()
       const saved = await loadAlignmentView(cacheRoot, invocation.agent.session.id, stage.id, {
         startSeq: stage.startSeq,
         acceptedSeq: stage.acceptedSeq,
       })
-      if (saved && (saved.scope ?? 'stage') === wantedScope) return success(`${result.output}\n阶段收口：对齐视图已有缓存。`)
+      if (saved && (saved.scope ?? 'stage') === wantedScope && saved.promptVersion === VIEW_PROMPT_VERSION) {
+        return success(`${result.output}\n阶段收口：对齐视图已有缓存。`)
+      }
       try {
         const transcript = collectStageTranscript(events, stage.startSeq, isEarly ? cutoff : stage.acceptedSeq)
         if (!transcript.trim()) throw new Error('阶段没有可读的文本记录')
@@ -525,6 +535,7 @@ async function handleCommand(ctx, invocation, config) {
           startSeq: stage.startSeq,
           acceptedSeq: stage.acceptedSeq,
           scope: wantedScope,
+          promptVersion: VIEW_PROMPT_VERSION,
           ...view,
         })
         return success(`${result.output}\n阶段收口：已预生成并缓存${isEarly ? '较早废案' : '阶段'}对齐视图（${view.provider}/${view.model}）。`)

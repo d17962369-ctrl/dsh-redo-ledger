@@ -4,6 +4,8 @@
  * index.js so the selection/transcript helpers can be tested separately.
  */
 
+export const VIEW_PROMPT_VERSION = 2
+
 /**
  * Explainable, conservative reference lookup: a later stage's checklist,
  * feedback or acceptance note mentions this stage by name/id. This is not a
@@ -177,12 +179,13 @@ export function buildAlignmentPrompt(stage, stageIndex, transcript, options = {}
     '必须遵守：',
     '1. 按决策槽位/主题分组，不是按段落号；所有版本对称出现，不要拿 v1 当基准。',
     '2. 相同的做法只写一次，并标明出现在哪些版本；不同的做法按版本并列。',
-    '3. 每条差异标上“违”（有用户反馈/验收规则证据）、“未判定”（只是不同）或“共同错误”（多版违反同一规则）。',
+    '3. 每个“违”和“共同错误”都必须附可核对的证据，写作“证据：用户反馈第 N 条：<原话或可定位的编号>”或“证据：验收清单第 N 条：<要求原文>”。不可只写结论或只写“违”。',
     '4. 共同只表示去重，不代表正确；不要把多版本互斥做法写成同时要求。',
     '5. 只根据提供的对话和反馈；不要编造原因，不要把模型推测当作用户的话。',
+    '6. 找不到用户反馈或验收清单中的直接证据时，不得标“违”或“共同错误”，只能标“未判定”；不得编造证据。',
     early
-      ? '6. 只包含：被否决尝试与原因（分点）、仍生效的硬约束、未判定项。不要编造“已验收成功方案”或验收结论——它们不在本输入内。'
-      : '6. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
+      ? '7. 只包含：被否决尝试与原因（分点）、仍生效的硬约束、未判定项。不要编造“已验收成功方案”或验收结论——它们不在本输入内。'
+      : '7. 包含：已验收成功方案（客观总结）、被否决尝试与原因（分点）、仍生效的硬约束、未判定项。',
     '',
     `阶段编号：${stage.id}`,
     `阶段名：${stage.name}`,
@@ -191,7 +194,8 @@ export function buildAlignmentPrompt(stage, stageIndex, transcript, options = {}
     '用户反馈记录：',
     feedbackLines(stage),
     '',
-    ...(early ? [] : ['验收清单：', checkLines(stage)]),
+    '验收清单（会在视图后由系统原样保留；判断“违”时可引用其编号作证据，正文不必逐条重复）：',
+    checkLines(stage),
     '',
     '阶段原始记录（节选）：',
     clipped,
@@ -216,9 +220,24 @@ export function buildMechanicalView(stage, lastAssistantText = '', options = {})
     ...stage.attempts.map((attempt, i) => `- 第 ${i + 1} 次：${attempt.feedback || '（用户没有填写反馈）'}`),
   ]
   if (early) return lines.join('\n')
-  lines.push('', '### 验收清单', ...(stage.checks ?? []).map((item) => `- [${item.done ? 'x' : ' '}] ${item.text}`))
   if (lastAssistantText.trim()) {
     lines.push('', '### 最后一份回答（节选）', lastAssistantText.trim().slice(0, 6000))
   }
   return lines.join('\n')
+}
+
+/**
+ * The checklist is kept verbatim as an appendix to every archive/checkpoint,
+ * independent of the LLM view. This makes user-approved hard constraints
+ * authoritative and avoids depending on whether the summarizer copied them.
+ */
+export function buildChecklistAppendix(stage) {
+  const checks = Array.isArray(stage.checks) ? stage.checks : []
+  if (checks.length === 0) return ''
+  return [
+    '## 阶段验收清单（原样保留，权威）',
+    ...checks.map((item, i) => `${i + 1}. [${item.done ? 'x' : ' '}] ${item.text}`),
+    '',
+    '以上清单是阶段验收时用户批准的硬约束，未做摘要改写；若与上面的对齐视图或概括冲突，以本清单原文为准。',
+  ].join('\n')
 }

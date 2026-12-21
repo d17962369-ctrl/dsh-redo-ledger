@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildAlignmentPrompt,
+  buildChecklistAppendix,
   buildMechanicalView,
   collectStageTranscript,
   isStageContentEvent,
@@ -9,6 +10,7 @@ import {
   openCompactionId,
   orderCompressibleStages,
   stageSurfaceNodes,
+  VIEW_PROMPT_VERSION,
 } from '../v06.js'
 
 function stage(over = {}) {
@@ -100,6 +102,9 @@ test('alignment prompt includes feedback, checklist, transcript, and no-inventio
   assert.match(prompt, /raw transcript/)
   assert.match(prompt, /未判定/)
   assert.match(prompt, /不要编造原因/)
+  assert.match(prompt, /每个“违”和“共同错误”都必须附可核对的证据/)
+  assert.match(prompt, /证据：用户反馈第 N 条/)
+  assert.equal(VIEW_PROMPT_VERSION, 2)
 })
 
 test('mechanical view is explicitly not semantic alignment', () => {
@@ -109,18 +114,24 @@ test('mechanical view is explicitly not semantic alignment', () => {
   assert.match(view, /最后的答案/)
 })
 
-test('early-attempt prompt and mechanical view do not include the kept latest attempt or acceptance', () => {
-  const earlyStage = { ...stage(), attempts: stage().attempts.slice(0, 2), accepted: false, acceptedNote: null, checks: [] }
+test('early-attempt prompt keeps checklist and excludes the kept latest attempt or acceptance', () => {
+  const base = stage()
+  const earlyStage = { ...base, attempts: base.attempts.slice(0, 2), accepted: false, acceptedNote: null }
   const prompt = buildAlignmentPrompt(earlyStage, 1, 'early transcript', { early: true })
   assert.match(prompt, /较早废案归档器/)
   assert.match(prompt, /最新一份尝试全文/)
   assert.match(prompt, /不要编造“已验收成功方案”/)
-  assert.doesNotMatch(prompt, /验收清单：/)
+  assert.match(prompt, /验收清单（会在视图后由系统原样保留/)
+  assert.match(prompt, /要求一/)
   const view = buildMechanicalView(earlyStage, '', { early: true })
   assert.match(view, /较早废案归档/)
   assert.match(view, /第 2 次：原因二/)
   assert.doesNotMatch(view, /原因三/)
   assert.doesNotMatch(view, /验收清单/)
+  const appendix = buildChecklistAppendix(earlyStage)
+  assert.match(appendix, /阶段验收清单（原样保留，权威）/)
+  assert.match(appendix, /要求一/)
+  assert.equal(buildChecklistAppendix({ ...earlyStage, checks: [] }), '')
 })
 
 test('later checklist reference raises normal importance to high, but a user override wins', () => {

@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.6**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.7**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ## 它真实实现了什么
@@ -79,11 +79,19 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 1. 读取该阶段**较早废案区段**的原始对话：从 `stage` 命令到**最新一次 `redo` 命令**之前，用 user / assistant 文本；
    最新一次 `redo` 之后的内容（最新回答、验收上下文）留在原 surface 上，不进入归档输入；
 2. 尝试调用 `ctx.llm.stream()` 生成“阶段对齐视图”；如果无路由或调用失败，会退化为
-   **机械归档**（仅列用户反馈和验收清单，并在输出中明确标 mechanical）；
+   **机械归档**（仅列用户反馈，并在输出中明确标 mechanical；清单仍由归档原样附录保留）；
 3. 通过 Session 的公开事件词汇执行自己的 compaction 事务：
    `compaction/start → compaction/summary → user/message(surface replace) → compaction/end`；
 4. 用新归档替换**较早废案的 surface 段**；**最新一次尝试的全文及之后的所有节点原样保留**；
 5. 打印压缩前后 `totalTokens`，并标注 `(llm)` 或 `(mechanical)`。
+
+对齐视图 prompt v2（`VIEW_PROMPT_VERSION=2`）强制的两项规则：
+
+- 每个“违”或“共同错误”必须附 `证据：用户反馈第 N 条：…` 或 `证据：验收清单第 N 条：…`；
+  找不到直接证据时只能标“未判定”，不得编造证据。
+- 验收清单不交给 LLM 改写：`buildChecklistAppendix()` 把阶段 `checks` 原文作为独立附录
+  强制追加到每条 checkpoint（对齐视图末尾），并注明“与视图冲突时以清单原文为准”。
+  旧版本生成的视图缓存因缺少 `promptVersion=2` 会自动失效。
 
 阶段收口：`accept` 成功且该阶段有 >=3 次废案时，会当场尝试生成并缓存对齐视图到
 `$DSH_HOME/redo-ledger/views/<session>/<stage>.json`。`compact` 优先读取该缓存；
