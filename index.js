@@ -151,6 +151,7 @@ function buildArchiveMessage(stage, view, early = false, state = null) {
     '### 原始文本按需回查',
     `如果上面的归档有拿不准的地方，可调用 \`${RECALL_TOOL_NAME}\` 工具：先用 {"stage":${stage.id}} 查看可回查原文段，`
       + `再加 attempt / query / startSeq+endSeq 读取该阶段日志中的原文节选。原文仍在 append-only 日志里，不在当前 surface 中。`,
+    '如果连属于哪个阶段都不清楚（归档没有提供足够线索），可省略 stage、只传 query 在全会话所有阶段原文中检索；命中会带阶段和尝试/最终段归属。',
     '若 query 同时命中多个历史版本，要读每条命中标注的归属和上下文再选择：被否的“尝试 #n”是旧稿，“最后一次 redo 之后至阶段结束（最终段）”才是最终候选；不要按第一条命中直接采用。',
   ].join('\n'))
   if (checklistAppendix) sections.push(checklistAppendix)

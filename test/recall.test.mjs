@@ -117,3 +117,22 @@ test('query labels hits from every attempt and warns when a keyword matches seve
   assert.match(found.text, /这些命中来自多个历史段/)
   assert.match(found.text, /问最终\/当前方案时优先“最后一次 redo 之后至阶段结束（最终段）”/)
 })
+
+test('query without stage searches all stages and labels each hit with stage + segment', () => {
+  const withStageTwo = [...events, user(14, '阶段二的新回答：继续补全。')]
+  const found = recallStageText(state, withStageTwo, { query: '回答' })
+  assert.equal(found.ok, true)
+  assert.match(found.text, /全阶段原文检索/)
+  assert.match(found.text, /命中 4 条消息/)
+  assert.match(found.text, /阶段 #1「阶段一」.*尝试 #1/)
+  assert.match(found.text, /阶段 #2「阶段二」.*最后一次 redo 之后至阶段结束（最终段）/)
+  assert.match(found.text, /seq 14 · USER/)
+
+  const missing = recallStageText(state, withStageTwo, { query: '完全不存在的词组' })
+  assert.equal(missing.ok, true)
+  assert.match(missing.text, /没有命中/)
+
+  const noSelector = recallStageText(state, withStageTwo, {})
+  assert.equal(noSelector.ok, false)
+  assert.match(noSelector.text, /可只传 query 在全会话原文中检索/)
+})

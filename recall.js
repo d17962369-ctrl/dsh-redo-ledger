@@ -13,6 +13,7 @@ export const RECALL_RESULT_LIMIT = 6
 export const RECALL_DESCRIPTION = [
   'Look up the original (pre-compaction) text of a redo-ledger stage only when the archived alignment view leaves you uncertain about an exact fact, wording, reason, or detail. The full original log is retained; this tool returns a bounded excerpt for the requested part and does not change the conversation or surface.',
   'Call it with just the stage (the #id shown in the phase archive, e.g. 2) to get a free index of original seq ranges: each rejected attempt, its feedback, and the final segment after the last redo.',
+  'If the archive does not even make the owning stage clear, omit stage and pass only query: it searches the original text of every stage in this session. Each hit is labeled with its stage and attempt/final segment; use those labels and the surrounding text to choose, never just the first hit.',
   'Then call again with one of: attempt (1-based rejected attempt listed by the index), query (keyword search inside the original stage text), or startSeq + endSeq (inclusive raw event seq bounds from the index). Outputs are capped; narrow the range or query if truncation is reported.',
   'If a query returns hits from several historical segments, compare each hit\'s attempt label and surrounding text: rejected attempts are old drafts; only the "最后一次 redo 之后至阶段结束（最终段）" segment is the final candidate. Use the final segment for questions about the final/current plan and an old attempt only when explicitly asking about that rejected version. Never pick a hit merely because it appears first.',
   'Do not call it for facts already clear from the current archive or to replace ordinary reading of messages still present in context.',
@@ -21,11 +22,11 @@ export const RECALL_DESCRIPTION = [
 export const RECALL_PARAMETERS = {
   type: 'object',
   additionalProperties: false,
-  required: ['stage'],
+  required: [],
   properties: {
     stage: {
       oneOf: [{ type: 'integer' }, { type: 'string' }],
-      description: 'Stage number shown in the archive (e.g. 2) or its exact name.',
+      description: 'Stage number shown in the archive (e.g. 2) or its exact name. Omit stage when giving query to search all stages of this session.',
     },
     attempt: {
       type: 'integer',
@@ -205,6 +206,75 @@ function rangeLabel(range) {
   return `尝试 #${range.index}（被第 ${range.index} 次 redo 否决，旧尝试）`
 }
 
+function findQueryMatch(block, query) {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const haystack = block.text.toLowerCase()
+  let index = haystack.indexOf(query.toLowerCase())
+  let term = query
+  if (index < 0) {
+    for (const candidate of terms) {
+      const found = haystack.indexOf(candidate)
+      if (found >= 0) { index = found; term = candidate; break }
+    }
+  }
+  return index >= 0 ? { index, term } : null
+}
+
+/**
+ * Search the whole session log when the model does not yet know which stage
+ * owns a fact. Hits are labeled with stage + attempt/final segment so the
+ * model can resolve collisions between old drafts and the accepted version.
+ */
+function queryAllStages(state, events, args, query) {
+  const limit = Number.isInteger(Number(args.limit)) ? Math.max(1, Math.min(8, Number(args.limit))) : 4
+  const entries = state.stages
+    .filter((stage) => Number.isFinite(stage.startSeq))
+    .map((stage) => {
+      const bounds = stageRange(state, events, stage)
+      return { stage, bounds, ranges: attemptRanges(state, events, stage) }
+    })
+  const maxSeq = Math.max(0, ...events.map((event) => Number(event.seq) || 0))
+  const blocks = collectRecallBlocks(events, 0, maxSeq)
+  const matches = []
+  for (const block of blocks) {
+    const found = findQueryMatch(block, query)
+    if (found === null) continue
+    const owner = entries.find((entry) => block.seq >= entry.bounds.start && block.seq <= entry.bounds.end)
+    const range = owner?.ranges.find((item) => Number.isFinite(item.startSeq) && Number.isFinite(item.endSeq)
+      && block.seq >= item.startSeq && block.seq <= item.endSeq)
+    matches.push({ ...found, block, owner: owner?.stage, range })
+  }
+  const lines = [
+    'redo-ledger recall · 全阶段原文检索',
+    `未指定 stage；在全会话 append-only 日志的 ${blocks.length} 条可读消息中搜索关键词「${query}」：命中 ${matches.length} 条消息`
+      + `${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是原文节选，不是当前 surface。`,
+  ]
+  if (matches.length === 0) {
+    lines.push('没有命中。可以换更短的关键词，或指定 stage 后按 attempt / startSeq+endSeq 回查。')
+    return { ok: true, text: lines.join('\n') }
+  }
+  const shown = matches.slice(0, limit)
+  for (const match of shown) {
+    let where = '不在任何已登记阶段的 seq 范围（阶段开始前）'
+    if (match.owner) {
+      where = `阶段 #${match.owner.id}「${match.owner.name}」· ${rangeLabel(match.range)}`
+    }
+    lines.push('', `[${where} · seq ${match.block.seq} · ${match.block.role}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+  }
+  if (shown.some((match) => match.owner && match.range?.index !== null)) {
+    lines.push(
+      '',
+      '注意：命中可能来自旧被否尝试。请结合阶段、尝试归属和命中上下文判断；'
+      + '问最终/当前方案时优先对应阶段“最后一次 redo 之后至阶段结束（最终段）”，'
+      + '只有明确问某个旧版或旧阶段事实时才取旧尝试。需要更多上下文可再用 stage + startSeq/endSeq 读整段。',
+    )
+  }
+  if (matches.length > limit) lines.push(`\n还有 ${matches.length - limit} 条未显示；可提高 limit 或改用更精确的关键词 / 指定 stage。`)
+  let text = lines.join('\n')
+  if (text.length > RECALL_MAX_CHARS) text = text.slice(0, RECALL_MAX_CHARS) + `\n…[结果已截断，本次上限 ${RECALL_MAX_CHARS} 字符]`
+  return { ok: true, text }
+}
+
 function normalizeRange(start, end, stageStart, stageEnd) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null
   const clippedStart = Math.max(stageStart, Math.floor(start))
@@ -218,6 +288,14 @@ function normalizeRange(start, end, stageStart, stageEnd) {
  * Returns {ok, text}; text is the model-facing bounded result.
  */
 export function recallStageText(state, events, args = {}) {
+  const query = typeof args.query === 'string' ? args.query.trim() : ''
+  const hasStageArg = args.stage !== undefined && args.stage !== null && String(args.stage).trim() !== ''
+  if (!hasStageArg) {
+    if (!query) {
+      return { ok: false, text: 'redo-ledger recall: 回查单个阶段需要 stage；不确定信息属于哪个阶段时，可只传 query 在全会话原文中检索。' }
+    }
+    return queryAllStages(state, events, args, query)
+  }
   const resolved = resolveRecallStage(state, args.stage)
   if (!resolved.ok) return resolved
   const stage = resolved.stage
@@ -228,7 +306,6 @@ export function recallStageText(state, events, args = {}) {
   const hasAttempt = args.attempt !== undefined && args.attempt !== null
   const hasStart = args.startSeq !== undefined && args.startSeq !== null
   const hasEnd = args.endSeq !== undefined && args.endSeq !== null
-  const query = typeof args.query === 'string' ? args.query.trim() : ''
   if (!hasAttempt && !hasStart && !hasEnd && !query) return buildManifest(state, events, stage)
 
   let from = bounds.start
