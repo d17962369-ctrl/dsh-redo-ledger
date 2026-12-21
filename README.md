@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.9**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.10**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ### 信息架构：全文存日志，上下文默认看归档
@@ -155,6 +155,11 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 原文以 `【seq 42 · ASSISTANT】…` 形式返回，跳过摘要 checkpoint。单次最多 8000 字符，超限会截断并提示缩小范围。
 每个 `/redo-ledger` 新生成的归档 checkpoint 都带一段简短使用提示。
 
+alpha.10 起，`query` 的每个命中都会标注归属：`尝试 #n（被第 n 次 redo 否决，旧尝试）` 或
+`最后一次 redo 之后至阶段结束（最终段）`。如果同一关键词命中了多个历史段，工具会额外警告：
+被否尝试是旧稿，问最终/当前方案时优先最终段；只有明确问旧版本时才用对应旧尝试。模型仍需
+结合命中的上下文判断，不能按第一条命中直接采用。
+
 alpha.9 真实调用验证（2026-12-21）：在测试分支 `session-34f1baa1-e306-4184-8fcd-55d5de04a39b` 中，
 模型先调用 `redo_ledger_recall(stage=1, attempt=1)`，返回该段 0 条（这个测试分支在第一次
 `redo` 前没有 assistant 回答，不是工具报错）；再调用 `attempt=2`，返回 3 条原文（USER seq 34、35，
@@ -220,7 +225,7 @@ cmd /c npm test
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
 surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
 验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退、invariant 原文附录与
-`--mechanical` 基线、`redo_ledger_recall` 的选段/查询/边界。当前共 **40 项通过**。
+`--mechanical` 基线、`redo_ledger_recall` 的选段/查询/边界与多版本归属标注。当前共 **41 项通过**。
 
 ## 与已有工作的关系
 

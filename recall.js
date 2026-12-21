@@ -14,6 +14,7 @@ export const RECALL_DESCRIPTION = [
   'Look up the original (pre-compaction) text of a redo-ledger stage only when the archived alignment view leaves you uncertain about an exact fact, wording, reason, or detail. The full original log is retained; this tool returns a bounded excerpt for the requested part and does not change the conversation or surface.',
   'Call it with just the stage (the #id shown in the phase archive, e.g. 2) to get a free index of original seq ranges: each rejected attempt, its feedback, and the final segment after the last redo.',
   'Then call again with one of: attempt (1-based rejected attempt listed by the index), query (keyword search inside the original stage text), or startSeq + endSeq (inclusive raw event seq bounds from the index). Outputs are capped; narrow the range or query if truncation is reported.',
+  'If a query returns hits from several historical segments, compare each hit\'s attempt label and surrounding text: rejected attempts are old drafts; only the "最后一次 redo 之后至阶段结束（最终段）" segment is the final candidate. Use the final segment for questions about the final/current plan and an old attempt only when explicitly asking about that rejected version. Never pick a hit merely because it appears first.',
   'Do not call it for facts already clear from the current archive or to replace ordinary reading of messages still present in context.',
 ].join(' ')
 
@@ -198,6 +199,12 @@ function clipExcerpt(text, index, termLength) {
   return `${prefix}${text.slice(from, to)}${suffix}`
 }
 
+function rangeLabel(range) {
+  if (!range) return '未知段'
+  if (range.index === null) return '最后一次 redo 之后至阶段结束（最终段）'
+  return `尝试 #${range.index}（被第 ${range.index} 次 redo 否决，旧尝试）`
+}
+
 function normalizeRange(start, end, stageStart, stageEnd) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null
   const clippedStart = Math.max(stageStart, Math.floor(start))
@@ -248,6 +255,7 @@ export function recallStageText(state, events, args = {}) {
   if (query) {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
     const matches = []
+    const allRanges = attemptRanges(state, events, stage)
     for (const block of blocks) {
       const haystack = block.text.toLowerCase()
       let index = haystack.indexOf(query.toLowerCase())
@@ -258,7 +266,11 @@ export function recallStageText(state, events, args = {}) {
           if (found >= 0) { index = found; term = candidate; break }
         }
       }
-      if (index >= 0) matches.push({ block, index, term })
+      if (index >= 0) {
+        const range = allRanges.find((item) => Number.isFinite(item.startSeq) && Number.isFinite(item.endSeq)
+          && block.seq >= item.startSeq && block.seq <= item.endSeq)
+        matches.push({ block, index, term, range })
+      }
     }
     const limit = Number.isInteger(Number(args.limit)) ? Math.max(1, Math.min(8, Number(args.limit))) : 4
     const lines = [
@@ -269,8 +281,19 @@ export function recallStageText(state, events, args = {}) {
       lines.push('没有命中。可先只传 stage 查看可回查的原文段，或改用更短的关键词 / attempt / seq 范围。')
       return { ok: true, text: lines.join('\n') }
     }
-    for (const match of matches.slice(0, limit)) {
-      lines.push('', `[seq ${match.block.seq} · ${match.block.role}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+    const shown = matches.slice(0, limit)
+    for (const match of shown) {
+      const label = match.range ? ` · ${rangeLabel(match.range)}` : ''
+      lines.push('', `[seq ${match.block.seq} · ${match.block.role}${label}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+    }
+    const labels = [...new Set(shown.map((match) => rangeLabel(match.range)))]
+    if (labels.length > 1) {
+      lines.push(
+        '',
+        `注意：这些命中来自多个历史段（${labels.join('；')}）。被否尝试是旧稿，不是最终版本。`
+        + '请结合每条命中的归属与上下文判断：问最终/当前方案时优先“最后一次 redo 之后至阶段结束（最终段）”；'
+        + '只有明确问某个被否旧稿时，才采用对应的“尝试 #n”。不要只按 seq 顺序或取第一条命中。',
+      )
     }
     if (matches.length > limit) lines.push(`\n还有 ${matches.length - limit} 条未显示；可提高 limit 或缩小范围。`)
     let text = lines.join('\n')
@@ -289,4 +312,3 @@ export function recallStageText(state, events, args = {}) {
     text: text.slice(0, RECALL_MAX_CHARS) + `\n\n…[达到本次 ${RECALL_MAX_CHARS} 字符上限，结果已截断；请用 query 或更窄的 startSeq/endSeq 再查。]`,
   }
 }
-

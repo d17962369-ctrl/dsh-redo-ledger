@@ -90,3 +90,30 @@ test('compact-checkpoint summary nodes are not treated as original text', () => 
   assert.equal(recallBlockForEvent(event), null)
   assert.equal(recallBlockForEvent(events[2]).text, '原始问题：数据库怎么切？')
 })
+
+test('query labels hits from every attempt and warns when a keyword matches several versions', () => {
+  const multiEvents = [
+    command(1, ' stage 阶段一'),
+    command(2, ' check 要求一'),
+    user(3, '旧稿：只读点验安排在 00:30。'),
+    assistant(4, '旧稿回答，没有关键词。'),
+    command(5, ' redo 反馈一：旧稿被否'),
+    user(6, '重做提示'),
+    assistant(7, '过渡稿：只读点验在 00:45。'),
+    command(8, ' redo 反馈二：过渡稿被否'),
+    command(9, ' redo 反馈三：再过一次'),
+    assistant(10, '最终稿：只读点验在 00:30–00:59。'),
+    command(11, ' tick 1'),
+    command(12, ' accept 验收通过'),
+    command(13, ' stage 阶段二'),
+  ]
+  const multiState = foldLedgerFromEvents(multiEvents)
+  const found = recallStageText(multiState, multiEvents, { stage: 1, query: '只读点验' })
+  assert.equal(found.ok, true)
+  assert.match(found.text, /命中 3 条消息/)
+  assert.match(found.text, /\[seq 3 · USER · 尝试 #1（被第 1 次 redo 否决，旧尝试）\]/)
+  assert.match(found.text, /\[seq 7 · ASSISTANT · 尝试 #2（被第 2 次 redo 否决，旧尝试）\]/)
+  assert.match(found.text, /\[seq 10 · ASSISTANT · 最后一次 redo 之后至阶段结束（最终段）\]/)
+  assert.match(found.text, /这些命中来自多个历史段/)
+  assert.match(found.text, /问最终\/当前方案时优先“最后一次 redo 之后至阶段结束（最终段）”/)
+})
