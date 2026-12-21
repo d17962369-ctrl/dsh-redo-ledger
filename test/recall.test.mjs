@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { foldLedgerFromEvents } from '../ledger.js'
-import { attemptRanges, recallBlockForEvent, recallStageText } from '../recall.js'
+import { attemptRanges, findFuzzyMatch, recallBlockForEvent, recallStageText } from '../recall.js'
 
 function command(seq, args) {
   return { seq, type: 'command/run', data: { name: 'redo-ledger', args, commandId: `c${seq}` } }
@@ -135,4 +135,30 @@ test('query without stage searches all stages and labels each hit with stage + s
   const noSelector = recallStageText(state, withStageTwo, {})
   assert.equal(noSelector.ok, false)
   assert.match(noSelector.text, /可只传 query 在全会话原文中检索/)
+})
+
+test('zero literal hits trigger bounded fuzzy fallback and mark candidates as approximate', () => {
+  const fuzzyEvents = [
+    command(1, ' stage 阶段一'),
+    user(3, '旧稿：只读点验安排在 00:30。'),
+  ]
+  const fuzzyState = foldLedgerFromEvents(fuzzyEvents)
+  assert.ok(findFuzzyMatch('旧稿：只读点验安排在 00:30。', '只读点检').similarity >= 0.6)
+
+  const scoped = recallStageText(fuzzyState, fuzzyEvents, { stage: 1, query: '只读点检' })
+  assert.equal(scoped.ok, true)
+  assert.match(scoped.text, /字面命中 0 条，已自动启动模糊匹配/)
+  assert.match(scoped.text, /近似 \d+%/)
+  assert.match(scoped.text, /只读点验/)
+
+  const all = recallStageText(fuzzyState, fuzzyEvents, { query: '只读点检' })
+  assert.equal(all.ok, true)
+  assert.match(all.text, /全阶段原文检索/)
+  assert.match(all.text, /已自动启动模糊匹配/)
+  assert.match(all.text, /阶段 #1「阶段一」/)
+  assert.match(all.text, /近似 \d+%/)
+
+  const literal = recallStageText(fuzzyState, fuzzyEvents, { stage: 1, query: '只读点验' })
+  assert.doesNotMatch(literal.text, /模糊匹配/)
+  assert.doesNotMatch(literal.text, /近似 \d+%/)
 })

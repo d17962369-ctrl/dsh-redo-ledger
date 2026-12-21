@@ -9,12 +9,16 @@
 export const RECALL_TOOL_NAME = 'redo_ledger_recall'
 export const RECALL_MAX_CHARS = 8000
 export const RECALL_RESULT_LIMIT = 6
+export const FUZZY_MIN_NORMALIZED_LENGTH = 3
+export const FUZZY_MAX_NORMALIZED_LENGTH = 40
+export const FUZZY_MIN_SIMILARITY = 0.6
 
 export const RECALL_DESCRIPTION = [
   'Look up the original (pre-compaction) text of a redo-ledger stage only when the archived alignment view leaves you uncertain about an exact fact, wording, reason, or detail. The full original log is retained; this tool returns a bounded excerpt for the requested part and does not change the conversation or surface.',
   'Call it with just the stage (the #id shown in the phase archive, e.g. 2) to get a free index of original seq ranges: each rejected attempt, its feedback, and the final segment after the last redo.',
   'If the archive does not even make the owning stage clear, omit stage and pass only query: it searches the original text of every stage in this session. Each hit is labeled with its stage and attempt/final segment; use those labels and the surrounding text to choose, never just the first hit.',
   'Then call again with one of: attempt (1-based rejected attempt listed by the index), query (keyword search inside the original stage text), or startSeq + endSeq (inclusive raw event seq bounds from the index). Outputs are capped; narrow the range or query if truncation is reported.',
+  'If a query has zero literal matches, the tool automatically retries with bounded approximate matching (normalized punctuation/case plus an edit-distance sliding window) and labels every candidate with a similarity percentage. Approximate candidates are for discovery: prefer a literal match, verify the surrounding text, and narrow with stage + startSeq/endSeq.',
   'If a query returns hits from several historical segments, compare each hit\'s attempt label and surrounding text: rejected attempts are old drafts; only the "最后一次 redo 之后至阶段结束（最终段）" segment is the final candidate. Use the final segment for questions about the final/current plan and an old attempt only when explicitly asking about that rejected version. Never pick a hit merely because it appears first.',
   'Do not call it for facts already clear from the current archive or to replace ordinary reading of messages still present in context.',
 ].join(' ')
@@ -34,7 +38,7 @@ export const RECALL_PARAMETERS = {
     },
     query: {
       type: 'string',
-      description: 'Keyword or phrase to search in the original stage text. Returns matching excerpts with seq ids.',
+      description: 'Keyword or phrase to search in the original stage text. Literal match first; if zero literal hits, the tool automatically retries bounded approximate (edit-distance) matching and labels candidates with similarity.',
     },
     startSeq: {
       type: 'integer',
@@ -220,6 +224,78 @@ function findQueryMatch(block, query) {
   return index >= 0 ? { index, term } : null
 }
 
+function fuzzyCharacters(text) {
+  const chars = []
+  const map = []
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i].toLowerCase()
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      chars.push(ch)
+      map.push(i)
+    }
+  }
+  return { normalized: chars.join(''), map }
+}
+
+function editDistance(a, b) {
+  const previous = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = previous[0]
+    previous[0] = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const saved = previous[j]
+      previous[j] = Math.min(previous[j] + 1, previous[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1))
+      diagonal = saved
+    }
+  }
+  return previous[b.length]
+}
+
+/**
+ * Bounded approximate substring search for a literal query that had no hits.
+ * It is deliberately local (sliding window + edit distance), not semantic.
+ * The returned index points into the ORIGINAL text so the caller can excerpt it.
+ */
+export function findFuzzyMatch(text, query) {
+  const q = fuzzyCharacters(query).normalized
+  if (q.length < FUZZY_MIN_NORMALIZED_LENGTH || q.length > FUZZY_MAX_NORMALIZED_LENGTH) return null
+  const { normalized, map } = fuzzyCharacters(text)
+  if (normalized.length < q.length - 2) return null
+  const maxDistance = Math.max(1, Math.floor(q.length * 0.34))
+  let best = null
+  const minLength = Math.max(1, q.length - maxDistance)
+  const maxLength = q.length + maxDistance
+  for (let start = 0; start < normalized.length; start += 1) {
+    for (let length = minLength; length <= maxLength && start + length <= normalized.length; length += 1) {
+      const distance = editDistance(q, normalized.slice(start, start + length))
+      if (distance > maxDistance) continue
+      const similarity = 1 - distance / Math.max(q.length, length)
+      if (similarity < FUZZY_MIN_SIMILARITY) continue
+      if (best === null || distance < best.distance || (distance === best.distance && similarity > best.similarity)) {
+        best = {
+          index: map[start],
+          term: text.slice(map[start], map[start + length - 1] + 1),
+          distance,
+          similarity,
+        }
+      }
+    }
+    if (best !== null && best.distance === 0) break
+  }
+  return best
+}
+
+/** Fuzzy candidates from already-scoped blocks, ranked by edit distance. */
+export function fuzzyQueryMatches(blocks, query) {
+  const found = []
+  for (const block of blocks) {
+    const match = findFuzzyMatch(block.text, query)
+    if (match !== null) found.push({ block, ...match })
+  }
+  found.sort((a, b) => a.distance - b.distance || b.similarity - a.similarity || a.block.seq - b.block.seq)
+  return found
+}
+
 /**
  * Search the whole session log when the model does not yet know which stage
  * owns a fact. Hits are labeled with stage + attempt/final segment so the
@@ -244,13 +320,26 @@ function queryAllStages(state, events, args, query) {
       && block.seq >= item.startSeq && block.seq <= item.endSeq)
     matches.push({ ...found, block, owner: owner?.stage, range })
   }
+  let usedFuzzy = false
+  if (matches.length === 0) {
+    const fuzzy = fuzzyQueryMatches(blocks, query)
+    for (const found of fuzzy) {
+      const owner = entries.find((entry) => found.block.seq >= entry.bounds.start && found.block.seq <= entry.bounds.end)
+      const range = owner?.ranges.find((item) => Number.isFinite(item.startSeq) && Number.isFinite(item.endSeq)
+        && found.block.seq >= item.startSeq && found.block.seq <= item.endSeq)
+      matches.push({ ...found, owner: owner?.stage, range })
+    }
+    usedFuzzy = fuzzy.length > 0
+  }
   const lines = [
     'redo-ledger recall · 全阶段原文检索',
-    `未指定 stage；在全会话 append-only 日志的 ${blocks.length} 条可读消息中搜索关键词「${query}」：命中 ${matches.length} 条消息`
-      + `${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是原文节选，不是当前 surface。`,
+    `未指定 stage；在全会话 append-only 日志的 ${blocks.length} 条可读消息中搜索关键词「${query}」：`
+      + (usedFuzzy
+        ? `字面命中 0 条，已自动启动模糊匹配（忽略大小写/标点，按编辑距离找相似片段）：候选 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。这是近似候选，不是字面命中；请核对阶段/尝试归属并优先看最终段。`
+        : `命中 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是原文节选，不是当前 surface。`),
   ]
   if (matches.length === 0) {
-    lines.push('没有命中。可以换更短的关键词，或指定 stage 后按 attempt / startSeq+endSeq 回查。')
+    lines.push('没有命中：字面匹配 0 条，已自动尝试模糊匹配（忽略大小写/标点，按编辑距离）也没有足够相似的候选。可以换更短的关键词，或指定 stage 后按 attempt / startSeq+endSeq 回查。')
     return { ok: true, text: lines.join('\n') }
   }
   const shown = matches.slice(0, limit)
@@ -259,7 +348,8 @@ function queryAllStages(state, events, args, query) {
     if (match.owner) {
       where = `阶段 #${match.owner.id}「${match.owner.name}」· ${rangeLabel(match.range)}`
     }
-    lines.push('', `[${where} · seq ${match.block.seq} · ${match.block.role}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+    const similarity = usedFuzzy ? ` · 近似 ${Math.round(match.similarity * 100)}%` : ''
+    lines.push('', `[${where} · seq ${match.block.seq} · ${match.block.role}${similarity}]`, clipExcerpt(match.block.text, match.index, match.term.length))
   }
   if (shown.some((match) => match.owner && match.range?.index !== null)) {
     lines.push(
@@ -349,19 +439,33 @@ export function recallStageText(state, events, args = {}) {
         matches.push({ block, index, term, range })
       }
     }
+    let usedFuzzy = false
+    if (matches.length === 0) {
+      const fuzzy = fuzzyQueryMatches(blocks, query)
+      for (const found of fuzzy) {
+        const range = allRanges.find((item) => Number.isFinite(item.startSeq) && Number.isFinite(item.endSeq)
+          && found.block.seq >= item.startSeq && found.block.seq <= item.endSeq)
+        matches.push({ ...found, range })
+      }
+      usedFuzzy = fuzzy.length > 0
+    }
     const limit = Number.isInteger(Number(args.limit)) ? Math.max(1, Math.min(8, Number(args.limit))) : 4
     const lines = [
       `redo-ledger recall · 阶段 #${stage.id}「${stage.name}」 · 原文检索`,
-      `范围 ${scope}：seq ${range.start}..${range.end}；关键词「${query}」命中 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是日志原文节选，不是当前 surface。`,
+      `范围 ${scope}：seq ${range.start}..${range.end}；关键词「${query}」`
+        + (usedFuzzy
+          ? `字面命中 0 条，已自动启动模糊匹配（忽略大小写/标点，按编辑距离找相似片段）：候选 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。这是近似候选，不是字面命中；请核对上下文。`
+          : `命中 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是日志原文节选，不是当前 surface。`),
     ]
     if (matches.length === 0) {
-      lines.push('没有命中。可先只传 stage 查看可回查的原文段，或改用更短的关键词 / attempt / seq 范围。')
+      lines.push('没有命中：字面匹配 0 条，已自动尝试模糊匹配（忽略大小写/标点，按编辑距离）也没有足够相似的候选。可先只传 stage 查看可回查的原文段，或改用更短的关键词 / attempt / seq 范围。')
       return { ok: true, text: lines.join('\n') }
     }
     const shown = matches.slice(0, limit)
     for (const match of shown) {
       const label = match.range ? ` · ${rangeLabel(match.range)}` : ''
-      lines.push('', `[seq ${match.block.seq} · ${match.block.role}${label}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+      const similarity = usedFuzzy ? ` · 近似 ${Math.round(match.similarity * 100)}%` : ''
+      lines.push('', `[seq ${match.block.seq} · ${match.block.role}${label}${similarity}]`, clipExcerpt(match.block.text, match.index, match.term.length))
     }
     const labels = [...new Set(shown.map((match) => rangeLabel(match.range)))]
     if (labels.length > 1) {
