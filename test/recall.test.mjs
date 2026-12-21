@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { foldLedgerFromEvents } from '../ledger.js'
+import { attemptRanges, recallBlockForEvent, recallStageText } from '../recall.js'
+
+function command(seq, args) {
+  return { seq, type: 'command/run', data: { name: 'redo-ledger', args, commandId: `c${seq}` } }
+}
+
+function user(seq, text) {
+  return { seq, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } } }
+}
+
+function assistant(seq, text) {
+  return { seq, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text }], source: { kind: 'model' } } } }
+}
+
+const events = [
+  command(1, ' stage 阶段一'),
+  command(2, ' check 要求一'),
+  user(3, '原始问题：数据库怎么切？'),
+  assistant(4, '回答一：先切库再停写'),
+  command(5, ' redo 反馈一：方案错误'),
+  user(6, '重做提示：请给出完整新版'),
+  assistant(7, '回答二：先停写再切库'),
+  command(8, ' redo 反馈二：不完整'),
+  assistant(9, '回答三：带校验的切换'),
+  command(10, ' redo 反馈三：少回退'),
+  command(11, ' tick 1'),
+  command(12, ' accept 验收通过'),
+  command(13, ' stage 阶段二'),
+]
+const state = foldLedgerFromEvents(events)
+
+test('index manifest lists the three rejected-attempt ranges and the final segment', () => {
+  const ranges = attemptRanges(state, events, state.stages[0])
+  assert.deepEqual(ranges.slice(0, 3).map((range) => [range.startSeq, range.endSeq]), [[1, 4], [5, 7], [8, 9]])
+  assert.deepEqual(ranges[3], { index: null, feedback: '最后一次 redo 之后至阶段结束（不是被标为废案的那一次）', startSeq: 10, endSeq: 12, messages: 0, chars: 0 })
+
+  const result = recallStageText(state, events, { stage: 1 })
+  assert.equal(result.ok, true)
+  assert.match(result.text, /原文范围：seq 1\.\.12/)
+  assert.match(result.text, /尝试 #1.*反馈一：方案错误.*seq 1\.\.4/)
+  assert.match(result.text, /尝试 #2.*seq 5\.\.7/)
+  assert.match(result.text, /尝试 #3.*seq 8\.\.9/)
+  assert.match(result.text, /不修改会话/)
+})
+
+test('attempt returns the rejected answer, not the current archive or another attempt', () => {
+  const first = recallStageText(state, events, { stage: 1, attempt: 1 })
+  assert.equal(first.ok, true)
+  assert.match(first.text, /回答一：先切库再停写/)
+  assert.doesNotMatch(first.text, /回答二/)
+  const second = recallStageText(state, events, { stage: '阶段一', attempt: 2 })
+  assert.match(second.text, /回答二：先停写再切库/)
+  assert.doesNotMatch(second.text, /回答一/)
+  assert.doesNotMatch(second.text, /回答三/)
+})
+
+test('query and explicit seq ranges recall targeted excerpts from the log', () => {
+  const found = recallStageText(state, events, { stage: 1, query: '回答三' })
+  assert.equal(found.ok, true)
+  assert.match(found.text, /命中 1 条/)
+  assert.match(found.text, /seq 9 · ASSISTANT/)
+  assert.match(found.text, /回答三：带校验的切换/)
+
+  const missing = recallStageText(state, events, { stage: 1, query: '不存在的词' })
+  assert.match(missing.text, /没有命中/)
+
+  const exact = recallStageText(state, events, { stage: 1, startSeq: 7, endSeq: 7 })
+  assert.match(exact.text, /回答二：先停写再切库/)
+  assert.doesNotMatch(exact.text, /原始问题/)
+})
+
+test('invalid stage, attempt or out-of-stage range is rejected without side effects', () => {
+  assert.equal(recallStageText(state, events, { stage: 99 }).ok, false)
+  assert.equal(recallStageText(state, events, { stage: 1, attempt: 9 }).ok, false)
+  assert.equal(recallStageText(state, events, { stage: 1, startSeq: 99, endSeq: 100 }).ok, false)
+  const second = recallStageText(state, events, { stage: 2 })
+  assert.equal(second.ok, true)
+  assert.match(second.text, /阶段 #2「阶段二」/)
+})
+
+test('compact-checkpoint summary nodes are not treated as original text', () => {
+  const event = {
+    seq: 4,
+    type: 'user/message',
+    data: { source: { kind: 'compact-checkpoint', compactionId: 'x' }, content: [{ type: 'text', text: 'summary' }] },
+  }
+  assert.equal(recallBlockForEvent(event), null)
+  assert.equal(recallBlockForEvent(events[2]).text, '原始问题：数据库怎么切？')
+})

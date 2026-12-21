@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.8**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.9**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ### 信息架构：全文存日志，上下文默认看归档
@@ -12,7 +12,7 @@
 2. **模型默认只读当前 surface**：已验收旧阶段在 surface 上被替换为对齐归档（视图 + 原样追加的验收清单/永久约束）；最新废案、当前阶段仍保留原文。
 3. **上下文统计只看当前 surface**：`tokenMeter.measure(session)` / `contextPressure(session)` 不计被替换到日志里的原文；日志大小不是上下文占用。
 4. **需要查证时手动 restore**：默认 `sessionController.fork` 从压缩前 seq 切出精确全史分支，原压缩会话不变；`--text` 是在当前会话把 checkpoint 换回一条原文文本消息的应急回退。
-5. **自动发现摘要错误并自动回查全文尚未实现**，属于后续增强。
+5. **模型拿不准时可按需回查原文**：调用只读工具 `redo_ledger_recall`，按阶段、废案编号、关键词或 seq 范围读取 append-only 日志中的原文片段。它不把全文默认拼回上下文；插件也不会自动判断“拿不准”并强制调用，模型需主动使用。
 
 ## 它真实实现了什么
 
@@ -140,6 +140,21 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 
 详见 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
+### 按需回查原文工具 `redo_ledger_recall`
+
+这是普通 agent 工具（不是 slash 命令；模型在需要精确原文时主动调用），不改 session、不改 surface：
+
+```json
+{"stage": 2}                         // 只列可回查的原文段、范围与反馈
+{"stage": 2, "attempt": 1}           // 读第 1 个被否尝试的原文
+{"stage": 2, "query": "回退 05:00"}    // 按关键词回查，最多 6 条命中
+{"stage": 2, "startSeq": 34, "endSeq": 45}  // 回查指定原文 seq 区间
+```
+
+`stage` 可填编号（建议）或阶段名。返回的清单会显示每个尝试的 seq 范围、反馈、消息数和字符数；
+原文以 `【seq 42 · ASSISTANT】…` 形式返回，跳过摘要 checkpoint。单次最多 8000 字符，超限会截断并提示缩小范围。
+每个 `/redo-ledger` 新生成的归档 checkpoint 都带一段简短使用提示。
+
 ### 真实会话 smoke test（2026-12-18）
 
 在 DSH 0.3.0-rc.3 的测试会话里，通过真实输入命令完成了：stage → check → 3 次 redo → tick → accept → stage 2 → compact --force。
@@ -164,7 +179,7 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 - 除了对齐视图生成所需的模型调用（手动 compact 或自动 pre-step 触发），没有隐藏调用。
 
 实现入口在 [index.js](index.js)，台账规则在 [ledger.js](ledger.js)，v0.6 alpha
-选择/转录/提示在 [v06.js](v06.js)。
+选择/转录/提示在 [v06.js](v06.js)，按需回查在 [recall.js](recall.js)。
 
 ## 仍未完成（相对于完整 v0.6）
 
@@ -188,7 +203,7 @@ dsh plugin --profile desktop add github:d17962369-ctrl/dsh-redo-ledger
 
 也可以在 DSH 的 **Plugins → Add plugin** 里添加仓库或本地目录。安装/重载后，新开一个会话，在输入框里输入 `/redo-ledger help`。
 
-要求：DSH `^0.3.0-rc.3`。插件只用 `commands` 服务。
+要求：DSH `^0.3.0-rc.3`。插件使用 `commands`、`agents` 与 agent 的 tool registry 注册回查工具。
 
 ## 测试
 
@@ -199,7 +214,7 @@ cmd /c npm test
 测试覆盖阶段/验收/重点/作废状态机、从 command/run 折叠、重做提示、候选过滤、阶段选择与
 surface 范围、较早废案选区、对齐 prompt、视图缓存、阶段收口预生成，以及用模拟 Session
 验证自定义 compaction 事务的顺序与字段、fork 恢复与文本回退、invariant 原文附录与
-`--mechanical` 基线。当前共 **35 项通过**。
+`--mechanical` 基线、`redo_ledger_recall` 的选段/查询/边界。当前共 **40 项通过**。
 
 ## 与已有工作的关系
 

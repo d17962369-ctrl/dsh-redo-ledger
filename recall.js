@@ -1,0 +1,292 @@
+/**
+ * On-demand, bounded recall from the append-only session log.
+ *
+ * Compaction hides old nodes from the model-visible surface, but the full
+ * messages remain in the log. This helper exposes small, addressable slices
+ * only when the model asks for them; it never mutates the session.
+ */
+
+export const RECALL_TOOL_NAME = 'redo_ledger_recall'
+export const RECALL_MAX_CHARS = 8000
+export const RECALL_RESULT_LIMIT = 6
+
+export const RECALL_DESCRIPTION = [
+  'Look up the original (pre-compaction) text of a redo-ledger stage only when the archived alignment view leaves you uncertain about an exact fact, wording, reason, or detail. The full original log is retained; this tool returns a bounded excerpt for the requested part and does not change the conversation or surface.',
+  'Call it with just the stage (the #id shown in the phase archive, e.g. 2) to get a free index of original seq ranges: each rejected attempt, its feedback, and the final segment after the last redo.',
+  'Then call again with one of: attempt (1-based rejected attempt listed by the index), query (keyword search inside the original stage text), or startSeq + endSeq (inclusive raw event seq bounds from the index). Outputs are capped; narrow the range or query if truncation is reported.',
+  'Do not call it for facts already clear from the current archive or to replace ordinary reading of messages still present in context.',
+].join(' ')
+
+export const RECALL_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['stage'],
+  properties: {
+    stage: {
+      oneOf: [{ type: 'integer' }, { type: 'string' }],
+      description: 'Stage number shown in the archive (e.g. 2) or its exact name.',
+    },
+    attempt: {
+      type: 'integer',
+      description: '1-based rejected attempt from the stage index. Omitting every selector returns only the index.',
+    },
+    query: {
+      type: 'string',
+      description: 'Keyword or phrase to search in the original stage text. Returns matching excerpts with seq ids.',
+    },
+    startSeq: {
+      type: 'integer',
+      description: 'Inclusive raw event seq lower bound from the index. Use with endSeq to restore one specific slice.',
+    },
+    endSeq: {
+      type: 'integer',
+      description: 'Inclusive raw event seq upper bound from the index.',
+    },
+    limit: {
+      type: 'integer',
+      description: 'Maximum number of query matches to return (1–8, default 4).',
+    },
+  },
+}
+
+function textFromContent(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n')
+}
+
+/**
+ * Extract the readable original text from one Session event.
+ * compact-checkpoint messages are summaries, so they are deliberately skipped.
+ */
+export function recallBlockForEvent(event) {
+  if (!event || !Number.isFinite(event.seq)) return null
+  if (event.type === 'user/message') {
+    if (event.data?.source?.kind === 'compact-checkpoint') return null
+    const text = textFromContent(event.data?.content).trim()
+    return text ? { seq: event.seq, role: 'USER', text } : null
+  }
+  if (event.type === 'assistant/message') {
+    const text = textFromContent(event.data?.message?.content).trim()
+    return text ? { seq: event.seq, role: 'ASSISTANT', text } : null
+  }
+  if (event.type === 'tool/result') {
+    const text = textFromContent(event.data?.message?.content).trim()
+    return text ? { seq: event.seq, role: 'TOOL', text } : null
+  }
+  return null
+}
+
+/** Readable original text blocks in an inclusive event seq range, in log order. */
+export function collectRecallBlocks(events, startSeq, endSeq) {
+  const blocks = []
+  for (const event of events) {
+    if (event.seq < startSeq || event.seq > endSeq) continue
+    const block = recallBlockForEvent(event)
+    if (block !== null) blocks.push(block)
+  }
+  return blocks
+}
+
+export function resolveRecallStage(state, stageArg) {
+  const raw = String(stageArg ?? '').trim()
+  if (!raw) return { ok: false, text: 'redo-ledger recall: stage 不能为空。' }
+  if (/^\d+$/.test(raw)) {
+    const stage = state.stages.find((item) => item.id === Number(raw))
+    if (!stage) return { ok: false, text: `redo-ledger recall: 阶段 #${raw} 不存在。可用：${state.stages.map((item) => `#${item.id} ${item.name}`).join('、')}` }
+    return { ok: true, stage }
+  }
+  const lower = raw.toLowerCase()
+  const exact = state.stages.filter((item) => String(item.name).toLowerCase() === lower)
+  if (exact.length === 1) return { ok: true, stage: exact[0] }
+  const partial = state.stages.filter((item) => String(item.name).toLowerCase().includes(lower))
+  if (partial.length === 1) return { ok: true, stage: partial[0] }
+  if (partial.length > 1) {
+    return { ok: false, text: `redo-ledger recall: 阶段名「${raw}」匹配到多个阶段，请用编号：${partial.map((item) => `#${item.id} ${item.name}`).join('、')}` }
+  }
+  return { ok: false, text: `redo-ledger recall: 找不到阶段「${raw}」。可用：${state.stages.map((item) => `#${item.id} ${item.name}`).join('、')}` }
+}
+
+function stageRange(state, events, stage) {
+  const start = stage.startSeq
+  let end
+  const nextStage = state.stages.find((item) => item.id !== stage.id && Number.isFinite(item.startSeq) && item.startSeq > start)
+  if (nextStage) end = nextStage.startSeq - 1
+  else if (Number.isFinite(stage.acceptedSeq)) end = stage.acceptedSeq
+  else end = Math.max(start, ...events.map((event) => event.seq))
+  return { start, end }
+}
+
+/** Ranges for the answer rejected by each redo. Range ends at the redo command seq - 1. */
+export function attemptRanges(state, events, stage) {
+  const { start: stageStart, end: stageEnd } = stageRange(state, events, stage)
+  return (stage.attempts ?? []).map((attempt, index) => {
+    const from = index === 0 ? stageStart : stage.attempts[index - 1].startSeq
+    const to = Number.isFinite(attempt.startSeq) ? attempt.startSeq - 1 : undefined
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return { index: index + 1, feedback: attempt.feedback ?? '', startSeq: from, endSeq: undefined }
+    const blocks = collectRecallBlocks(events, from, to)
+    return {
+      index: index + 1,
+      feedback: attempt.feedback ?? '',
+      startSeq: from,
+      endSeq: to,
+      messages: blocks.length,
+      chars: blocks.reduce((sum, block) => sum + block.text.length, 0),
+    }
+  }).concat((() => {
+    const last = stage.attempts?.at(-1)
+    const from = last && Number.isFinite(last.startSeq) ? last.startSeq : stageStart
+    if (!Number.isFinite(from)) return []
+    const blocks = collectRecallBlocks(events, from, stageEnd)
+    return [{
+      index: null,
+      feedback: '最后一次 redo 之后至阶段结束（不是被标为废案的那一次）',
+      startSeq: from,
+      endSeq: stageEnd,
+      messages: blocks.length,
+      chars: blocks.reduce((sum, block) => sum + block.text.length, 0),
+    }]
+  })())
+}
+
+function fmt(n) {
+  return Number(n).toLocaleString('en-US')
+}
+
+function formatBlock(block) {
+  return `[seq ${block.seq} · ${block.role}]\n${block.text}`
+}
+
+function buildManifest(state, events, stage) {
+  const { start, end } = stageRange(state, events, stage)
+  const blocks = collectRecallBlocks(events, start, end)
+  const totalChars = blocks.reduce((sum, block) => sum + block.text.length, 0)
+  const lines = [
+    `redo-ledger recall · 阶段 #${stage.id}「${stage.name}」`,
+    `原文范围：seq ${start}..${end}（含端点）；${blocks.length} 条可读消息，约 ${fmt(totalChars)} 字符。这是 append-only 日志中的原文，不是当前上下文的摘要。`,
+    '',
+    '可回查的原文段（用 attempt、query 或 startSeq+endSeq）：',
+  ]
+  const ranges = attemptRanges(state, events, stage)
+  for (const range of ranges) {
+    const label = range.index === null ? 'last-redo 后至阶段结束' : `尝试 #${range.index}（被第 ${range.index} 次 redo 否决）`
+    const feedback = range.feedback ? `，feedback「${String(range.feedback).replace(/\s+/g, ' ').slice(0, 120)}」` : ''
+    lines.push(range.endSeq === undefined
+      ? `- ${label}${feedback}：没有可用的原始 seq 边界（该次 redo 的记录可能不完整）。`
+      : `- ${label}${feedback}：seq ${range.startSeq}..${range.endSeq}，${range.messages} 条，约 ${fmt(range.chars)} 字符`)
+  }
+  lines.push(
+    '',
+    '用法：{"stage":' + stage.id + ',"attempt":1} 取某次被否决尝试的原文；',
+    '{"stage":' + stage.id + ',"query":"关键词"} 在阶段原文中搜；',
+    '{"stage":' + stage.id + ',"startSeq":' + start + ',"endSeq":' + end + '} 取指定区间（含端点）。',
+    `本工具只读日志、不修改会话；单次最多返回约 ${fmt(RECALL_MAX_CHARS)} 字符，结果会被截断并提示。`,
+  )
+  return { ok: true, text: lines.join('\n') }
+}
+
+function clipExcerpt(text, index, termLength) {
+  const before = 260
+  const after = 620
+  const from = Math.max(0, index - before)
+  const to = Math.min(text.length, index + termLength + after)
+  const prefix = from > 0 ? `…（前省略 ${from} 字符）` : ''
+  const suffix = to < text.length ? `（后省略 ${text.length - to} 字符）…` : ''
+  return `${prefix}${text.slice(from, to)}${suffix}`
+}
+
+function normalizeRange(start, end, stageStart, stageEnd) {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null
+  const clippedStart = Math.max(stageStart, Math.floor(start))
+  const clippedEnd = Math.min(stageEnd, Math.floor(end))
+  if (clippedStart > clippedEnd) return null
+  return { start: clippedStart, end: clippedEnd }
+}
+
+/**
+ * Main pure entry: state = foldLedgerFromEvents(events), args = tool arguments.
+ * Returns {ok, text}; text is the model-facing bounded result.
+ */
+export function recallStageText(state, events, args = {}) {
+  const resolved = resolveRecallStage(state, args.stage)
+  if (!resolved.ok) return resolved
+  const stage = resolved.stage
+  if (!Number.isFinite(stage.startSeq)) return { ok: false, text: `redo-ledger recall: 阶段 #${stage.id} 没有原始起始 seq，无法回查。` }
+  const bounds = stageRange(state, events, stage)
+  if (bounds.start > bounds.end) return { ok: false, text: `redo-ledger recall: 阶段 #${stage.id} 的原文范围为空。` }
+
+  const hasAttempt = args.attempt !== undefined && args.attempt !== null
+  const hasStart = args.startSeq !== undefined && args.startSeq !== null
+  const hasEnd = args.endSeq !== undefined && args.endSeq !== null
+  const query = typeof args.query === 'string' ? args.query.trim() : ''
+  if (!hasAttempt && !hasStart && !hasEnd && !query) return buildManifest(state, events, stage)
+
+  let from = bounds.start
+  let to = bounds.end
+  let scope = '整个阶段'
+  if (hasAttempt) {
+    const n = Number(args.attempt)
+    if (!Number.isInteger(n) || n < 1 || n > stage.attempts.length) {
+      return { ok: false, text: `redo-ledger recall: 阶段 #${stage.id} 的 attempt 应为 1..${stage.attempts.length} 的整数。` }
+    }
+    const ranges = attemptRanges(state, events, stage).find((range) => range.index === n)
+    if (!ranges || ranges.endSeq === undefined) return { ok: false, text: `redo-ledger recall: 第 ${n} 次尝试缺少可用的原始 seq 边界。` }
+    from = ranges.startSeq
+    to = ranges.endSeq
+    scope = `尝试 #${n}`
+  }
+  if (hasStart) from = Number(args.startSeq)
+  if (hasEnd) to = Number(args.endSeq)
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return { ok: false, text: 'redo-ledger recall: startSeq / endSeq 必须是整数。' }
+  const range = normalizeRange(from, to, bounds.start, bounds.end)
+  if (range === null) return { ok: false, text: `redo-ledger recall: 请求的范围 ${from}..${to} 与阶段原文 ${bounds.start}..${bounds.end} 不相交。` }
+  const blocks = collectRecallBlocks(events, range.start, range.end)
+
+  if (query) {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+    const matches = []
+    for (const block of blocks) {
+      const haystack = block.text.toLowerCase()
+      let index = haystack.indexOf(query.toLowerCase())
+      let term = query
+      if (index < 0) {
+        for (const candidate of terms) {
+          const found = haystack.indexOf(candidate)
+          if (found >= 0) { index = found; term = candidate; break }
+        }
+      }
+      if (index >= 0) matches.push({ block, index, term })
+    }
+    const limit = Number.isInteger(Number(args.limit)) ? Math.max(1, Math.min(8, Number(args.limit))) : 4
+    const lines = [
+      `redo-ledger recall · 阶段 #${stage.id}「${stage.name}」 · 原文检索`,
+      `范围 ${scope}：seq ${range.start}..${range.end}；关键词「${query}」命中 ${matches.length} 条消息${matches.length > limit ? `（显示前 ${limit} 条）` : ''}。以下是日志原文节选，不是当前 surface。`,
+    ]
+    if (matches.length === 0) {
+      lines.push('没有命中。可先只传 stage 查看可回查的原文段，或改用更短的关键词 / attempt / seq 范围。')
+      return { ok: true, text: lines.join('\n') }
+    }
+    for (const match of matches.slice(0, limit)) {
+      lines.push('', `[seq ${match.block.seq} · ${match.block.role}]`, clipExcerpt(match.block.text, match.index, match.term.length))
+    }
+    if (matches.length > limit) lines.push(`\n还有 ${matches.length - limit} 条未显示；可提高 limit 或缩小范围。`)
+    let text = lines.join('\n')
+    if (text.length > RECALL_MAX_CHARS) text = text.slice(0, RECALL_MAX_CHARS) + `\n…[结果已截断，本次上限 ${RECALL_MAX_CHARS} 字符]`
+    return { ok: true, text }
+  }
+
+  const header = `redo-ledger recall · 阶段 #${stage.id}「${stage.name}」 · 原文节选`
+  const body = blocks.length === 0
+    ? '该范围内没有可读文本消息。'
+    : blocks.map(formatBlock).join('\n\n')
+  const text = `${header}\n范围 ${scope}：seq ${range.start}..${range.end}（含端点），${blocks.length} 条消息。以下是 append-only 日志中的原文，不是当前 surface。\n\n${body}`
+  if (text.length <= RECALL_MAX_CHARS) return { ok: true, text }
+  return {
+    ok: true,
+    text: text.slice(0, RECALL_MAX_CHARS) + `\n\n…[达到本次 ${RECALL_MAX_CHARS} 字符上限，结果已截断；请用 query 或更窄的 startSeq/endSeq 再查。]`,
+  }
+}
+

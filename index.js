@@ -26,6 +26,12 @@ import {
   VIEW_PROMPT_VERSION,
 } from './v06.js'
 import { defaultViewRoot, loadAlignmentView, saveAlignmentView } from './view-cache.js'
+import {
+  RECALL_DESCRIPTION,
+  RECALL_PARAMETERS,
+  RECALL_TOOL_NAME,
+  recallStageText,
+} from './recall.js'
 
 export const name = 'redo-ledger'
 export const inject = ['commands']
@@ -50,6 +56,33 @@ function getService(ctx, key) {
     return ctx.get?.(key)
   } catch {
     return undefined
+  }
+}
+
+function createRecallTool() {
+  return {
+    name: RECALL_TOOL_NAME,
+    description: RECALL_DESCRIPTION,
+    parameters: RECALL_PARAMETERS,
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+      render: (_args, value) => [{ type: 'text', text: typeof value?.text === 'string' ? value.text : JSON.stringify(value) }],
+    },
+    presentCall: () => ({ card: 'generic', title: 'Recall original stage text', kind: 'read' }),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (!exec?.agent?.session) throw new Error('redo-ledger recall: 当前工具调用没有绑定的会话。')
+      const events = await exec.agent.session.readEvents()
+      const state = foldLedgerFromEvents(events)
+      const result = recallStageText(state, events, args ?? {})
+      if (!result.ok) throw new Error(result.text)
+      return { text: result.text }
+    },
   }
 }
 
@@ -114,6 +147,11 @@ function buildArchiveMessage(stage, view, early = false, state = null) {
   const checklistAppendix = buildChecklistAppendix(stage)
   const invariantsAppendix = buildInvariantsAppendix(state)
   const sections = [preamble, view]
+  sections.push([
+    '### 原始文本按需回查',
+    `如果上面的归档有拿不准的地方，可调用 \`${RECALL_TOOL_NAME}\` 工具：先用 {"stage":${stage.id}} 查看可回查原文段，`
+      + `再加 attempt / query / startSeq+endSeq 读取该阶段日志中的原文节选。原文仍在 append-only 日志里，不在当前 surface 中。`,
+  ].join('\n'))
   if (checklistAppendix) sections.push(checklistAppendix)
   if (invariantsAppendix) sections.push(invariantsAppendix)
   return {
@@ -588,4 +626,28 @@ export function apply(ctx, config = {}) {
     }
     return next()
   })
+
+  ctx.effect(() => {
+    const disposers = new Map()
+    const agents = getService(ctx, 'agents')
+    const registerFor = (agent) => {
+      if (!agent || disposers.has(agent)) return
+      if (typeof agents?.roots === 'function' && !agents.roots().includes(agent)) return
+      const tools = agent.ctx?.tools
+      if (!tools?.register) return
+      try {
+        disposers.set(agent, tools.register(createRecallTool()))
+      } catch (error) {
+        ctx.logger?.warn?.(`redo-ledger: could not register recall tool: ${messageOf(error)}`)
+      }
+    }
+    const offCreated = ctx.on?.('agent/created', (payload) => registerFor(payload?.agent))
+    for (const agent of agents?.roots?.() ?? []) registerFor(agent)
+    return () => {
+      try { offCreated?.() } catch {}
+      for (const dispose of disposers.values()) {
+        try { dispose?.() } catch {}
+      }
+    }
+  }, 'redo-ledger recall tool')
 }
