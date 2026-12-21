@@ -155,6 +155,12 @@ surface 若发生变化就放弃这次替换，不写事务事件。
 原文以 `【seq 42 · ASSISTANT】…` 形式返回，跳过摘要 checkpoint。单次最多 8000 字符，超限会截断并提示缩小范围。
 每个 `/redo-ledger` 新生成的归档 checkpoint 都带一段简短使用提示。
 
+alpha.9 真实调用验证（2026-12-21）：在测试分支 `session-34f1baa1-e306-4184-8fcd-55d5de04a39b` 中，
+模型先调用 `redo_ledger_recall(stage=1, attempt=1)`，返回该段 0 条（这个测试分支在第一次
+`redo` 前没有 assistant 回答，不是工具报错）；再调用 `attempt=2`，返回 3 条原文（USER seq 34、35，
+ASSISTANT seq 37）并正确引出原 assistant 回答开头。证明真实 root agent 已注册该工具，且能读取
+已被 surface 替换到 append-only 日志里的原文。
+
 ### 真实会话 smoke test（2026-12-18）
 
 在 DSH 0.3.0-rc.3 的测试会话里，通过真实输入命令完成了：stage → check → 3 次 redo → tick → accept → stage 2 → compact --force。
