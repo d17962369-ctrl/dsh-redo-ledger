@@ -3,7 +3,7 @@
 一个 **DeepSeek Harness（DSH）宿主命令插件**，面向长任务中的“方案被否后整版重做”：
 把**验收清单、被否决尝试的反馈、重点阶段标记**记成可按会话恢复的台账；用户明确要求重做时，向模型发送一张紧凑的重做提示。
 
-当前版本 **v0.6.0-alpha.12**，Host-only，无 Web UI，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
+当前版本 **v0.6.0-alpha.13**，Host 插件 + DSH Web 客户端只读面板，无额外依赖。v0.6 alpha 已有旧阶段归档压缩：
 可在 `/redo-ledger compact` 手动触发，也可由 `agent/pre-step` 在超过压力阈值时自动触发。`restore` 默认创建压缩前的精确回滚分支，`--text` 是文本级回退。
 
 ### 信息架构：全文存日志，上下文默认看归档
@@ -13,6 +13,23 @@
 3. **上下文统计只看当前 surface**：`tokenMeter.measure(session)` / `contextPressure(session)` 不计被替换到日志里的原文；日志大小不是上下文占用。
 4. **需要查证时手动 restore**：默认 `sessionController.fork` 从压缩前 seq 切出精确全史分支，原压缩会话不变；`--text` 是在当前会话把 checkpoint 换回一条原文文本消息的应急回退。
 5. **模型拿不准时可按需回查原文**：调用只读工具 `redo_ledger_recall`，按阶段、废案编号、关键词或 seq 范围读取 append-only 日志中的原文片段。它不把全文默认拼回上下文；插件也不会自动判断“拿不准”并强制调用，模型需主动使用。
+
+### 右侧只读 UI（alpha.13）
+
+客户端文件 [client.js](client.js) 通过 `window.__ModuleLoader__` 加载，注册到 DSH 自带的会话面板：
+`conversation.session.panel.section` / `id: redo-ledger-context` / `order: 60`，标题「重做台账 · 对齐上下文」。
+点击会话标题栏的**会话面板**按钮即可在右侧查看；加载插件后需要完整刷新/重载以加载客户端 bundle。
+
+面板包含：
+
+- 当前 surface 节点数与归档数；
+- 阶段时间线：当前/已验收/未验收、pin、重要度、废案数、清单完成数；
+- 点击阶段卡片显示验收备注、验收清单、被否尝试 feedback；
+- 已归档阶段的「对齐归档 checkpoint（点击展开范围）」可直接展开查看当前 checkpoint 的完整对齐摘要；
+- 永久硬约束（若有）与错误框架：原文证据优先，未写出的原因标「未判定」，禁止补造；需要精确原文时提示用 `redo_ledger_recall`。
+
+面板**只读**：通过 `ctx.sessions.binding(sessionId).eventSource` + `useSyncExternalStore` 订阅事件窗口，
+在浏览器里重放 `command/run` 台账和 surface `append/replace`，不写事件、不发命令、不改摘要。
 
 ## 它真实实现了什么
 
@@ -205,8 +222,7 @@ ASSISTANT seq 37）并正确引出原 assistant 回答开头。证明真实 root
 
 ## 仍未完成（相对于完整 v0.6）
 
-完整的依赖与取代关系重要度判定、
-Web UI、工作区快照、多 agent 管理仍未实现。**请不要把这版当成完整 v0.6，更不是自动
+完整的依赖与取代关系重要度判定、独立 Web 页面、工作区快照、多 agent 管理仍未实现（目前 UI 仅为会话面板内的只读 section）。**请不要把这版当成完整 v0.6，更不是自动
 动态清除上下文插件。** 后续计划见 [DESIGN.md](DESIGN.md) 与 [V0.6-SPEC.md](V0.6-SPEC.md)。
 
 ## 安装（DSH 0.3.0-rc.3）
