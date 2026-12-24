@@ -102,7 +102,7 @@ window.__ModuleLoader__.load({
       return activeOf(state) ?? startStage(state, '当前阶段')
     }
 
-    function applyLedgerInput(state, raw) {
+    function applyLedgerInput(state, raw, seq) {
       const input = String(raw ?? '').trim()
       if (!input || input === 'help' || input === '?') return
       const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(input)
@@ -115,7 +115,8 @@ window.__ModuleLoader__.load({
           if (!argument) return
           const active = activeOf(state)
           if (active !== null && !active.accepted) return
-          startStage(state, argument)
+          const stage = startStage(state, argument)
+          if (Number.isFinite(seq)) stage.startSeq = seq
           return
         }
         case 'check': {
@@ -137,13 +138,14 @@ window.__ModuleLoader__.load({
           if (!stage || stage.accepted || stage.checks.length === 0 || stage.checks.some((item) => !item.done)) return
           stage.accepted = true
           stage.acceptedNote = argument || null
+          if (Number.isFinite(seq)) stage.acceptedSeq = seq
           return
         }
         case 'redo': {
           const stage = ensureActive(state)
           stage.accepted = false
           stage.acceptedNote = null
-          stage.attempts.push({ feedback: argument })
+          stage.attempts.push({ feedback: argument, ...(Number.isFinite(seq) ? { startSeq: seq } : {}) })
           for (const item of stage.checks) item.done = false
           return
         }
@@ -173,7 +175,7 @@ window.__ModuleLoader__.load({
       const state = newLedger()
       for (const event of events) {
         if (event.type === 'command/run' && event.data?.name === 'redo-ledger') {
-          applyLedgerInput(state, event.data.args ?? '')
+          applyLedgerInput(state, event.data.args ?? '', event.seq)
         }
       }
       return state
@@ -201,6 +203,46 @@ window.__ModuleLoader__.load({
         if (text.includes(`#${stage.id}「${stage.name}」`)) return text
       }
       return null
+    }
+
+    function plainOutcome(text) {
+      return String(text ?? '')
+        .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, ''))
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/\*\*|__|`/g, '')
+        .replace(/^\s*[-*]\s+/gm, '')
+        .replace(/^\s*\d+[.)、]\s+/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    }
+
+    function clipOutcome(text, max) {
+      const limit = Math.max(16, max)
+      return text.length <= limit ? text : `${text.slice(0, limit).replace(/\s+\S*$/, '')}…`
+    }
+
+    // The card is for "what did this stage actually deliver?", not for the
+    // checklist or the rejected-attempt ledger. Use the last assistant
+    // delivery before the stage boundary and keep only its leading summary.
+    function describeStageOutcome(stage, events, stages) {
+      if (!Number.isFinite(stage.startSeq)) return ''
+      const next = stages.find((item) => item.id !== stage.id
+        && Number.isFinite(item.startSeq) && item.startSeq > stage.startSeq)
+      const end = Number.isFinite(stage.acceptedSeq)
+        ? stage.acceptedSeq
+        : next ? next.startSeq - 1 : Number.POSITIVE_INFINITY
+      const answers = events
+        .filter((event) => event.type === 'assistant/message'
+          && event.seq >= stage.startSeq && event.seq <= end)
+        .map((event) => messageText(event))
+        .filter((text) => text.trim().length > 0)
+      if (answers.length === 0) return ''
+      const paragraphs = answers[answers.length - 1]
+        .split(/\n\s*\n/)
+        .map(plainOutcome)
+        .filter(Boolean)
+      if (paragraphs.length === 0) return ''
+      return clipOutcome(paragraphs.find((paragraph) => paragraph.length >= 20) ?? paragraphs[0], 420)
     }
 
     // Cards follow the same two-segment shape and --dsw-* skin tokens as
@@ -238,6 +280,15 @@ window.__ModuleLoader__.load({
 .rdl-barActivity { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-state-business-primary); }
 .rdl-stage { display:flex; flex-direction:column; }
 .rdl-detail { display:flex; flex-direction:column; gap:4px; margin:6px 0 0 12px; padding:8px 9px 9px; border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); border-radius:0 8px 8px 0; background:var(--dsw-alias-bg-layer-1); background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 4%,var(--dsw-alias-bg-layer-1)); }
+.rdl-outcomeLabel { font-size:10px; font-weight:600; letter-spacing:.02em; color:var(--dsw-alias-state-business-primary); }
+.rdl-outcomeText { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.65; color:var(--dsw-alias-label-primary); }
+.rdl-outcomeHint { font-size:10px; line-height:1.45; color:var(--dsw-alias-label-secondary); }
+.rdl-process { margin-top:4px; }
+.rdl-process > summary { display:inline-block; margin-top:2px; padding:2px 8px; border:1px solid var(--dsw-alias-border-l2); border-radius:5px; cursor:pointer; list-style:none; font-size:11px; color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-1); }
+.rdl-process > summary::-webkit-details-marker { display:none; }
+.rdl-process > summary:hover { color:var(--dsw-alias-label-primary); border-color:var(--dsw-alias-state-business-primary); }
+.rdl-process > summary:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
+.rdl-processBody { display:flex; flex-direction:column; gap:4px; margin-top:6px; }
 .rdl-note { display:flex; gap:6px; font-size:11px; }
 .rdl-noteLabel { flex:none; color:var(--dsw-alias-label-secondary); }
 .rdl-subhead { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:4px; font-size:11px; font-weight:600; }
@@ -278,15 +329,15 @@ window.__ModuleLoader__.load({
       return h('span', { className: `rdl-badge${variant ? ` ${variant}` : ''}` }, label)
     }
 
-    function stageCard(stage, selected, onSelect, checkpoint) {
+    function stageCard(stage, selected, onSelect, checkpoint, outcome) {
       const total = stage.checks.length
       const done = stage.checks.filter((item) => item.done).length
       const isActive = stage.id === stage._activeId
       const status = isActive ? '当前阶段' : stage.accepted ? '已验收' : '未验收'
       const dotClass = isActive ? 'is-live' : stage.accepted ? 'is-ok' : ''
-      const note = stage.acceptedNote
-        || stage.checks[0]?.text
-        || (stage.attempts[0]?.feedback ? `最近废案：${stage.attempts[0].feedback}` : '还没有验收要求。')
+      const note = outcome || (stage.accepted
+        ? '这个阶段已验收，暂无可提取的最终回答概括。'
+        : '阶段还在进行中，收口后会显示最终交付的概括。')
       return h('div', { key: stage.id, className: 'rdl-stage' },
         h('button', {
           type: 'button',
@@ -308,12 +359,26 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rdl-cardBar' },
             h('span', { className: `rdl-dot ${dotClass}`.trim(), 'aria-hidden': true }),
             h('span', { className: 'rdl-barState' }, status),
-            h('span', { className: 'rdl-barActivity' }, selected ? '已展开详情' : '点击查看清单与归档'),
+            h('span', { className: 'rdl-barActivity' }, selected ? '已展开阶段概括' : '点击查看这个阶段做了什么'),
           ),
         ),
         // Keep details outside the button: details/summary must not be
         // interactive descendants of another button.
-        selected ? stageDetail(stage, checkpoint) : null)
+        selected ? stageSummary(stage, checkpoint, outcome) : null)
+    }
+
+    function stageSummary(stage, checkpoint, outcome) {
+      const text = outcome || (stage.accepted
+        ? stage.acceptedNote || '这个阶段已验收，但当前事件窗口内没有可提取的最终回答。'
+        : '阶段进行中，尚无最终产出概括。')
+      return h('div', { className: 'rdl-detail rdl-outcome' },
+        h('div', { className: 'rdl-outcomeLabel' }, stage.accepted ? '这个阶段做了什么' : '当前阶段进展'),
+        h('p', { className: 'rdl-outcomeText' }, text),
+        h('div', { className: 'rdl-outcomeHint' },
+          stage.accepted ? '已验收的最终交付概括。' : '收口后这里会显示最终交付概括。'),
+        h('details', { className: 'rdl-process' },
+          h('summary', { className: 'rdl-more' }, '查看详细过程（验收清单、被否尝试、归档）'),
+          stageDetail(stage, checkpoint)))
     }
 
     function stageDetail(stage, checkpoint) {
@@ -339,7 +404,7 @@ window.__ModuleLoader__.load({
         : h('details', { className: 'rdl-archive' },
           h('summary', null, '对齐归档 checkpoint（点击展开范围）'),
           h('pre', { className: 'rdl-pre' }, checkpoint))
-      return h('div', { className: 'rdl-detail' },
+      return h('div', { className: 'rdl-processBody' },
         stage.acceptedNote ? h('div', { className: 'rdl-note' },
           h('span', { className: 'rdl-noteLabel' }, '验收备注'),
           h('span', null, stage.acceptedNote)) : null,
@@ -411,7 +476,8 @@ window.__ModuleLoader__.load({
         const timeline = ledger.stages.map((stage) => {
           const withActive = { ...stage, _activeId: ledger.activeId }
           const checkpoint = checkpointTextFor(stage, checkpoints)
-          return stageCard(withActive, selected?.id === stage.id, setSelectedId, checkpoint)
+          const outcome = describeStageOutcome(stage, events, ledger.stages)
+          return stageCard(withActive, selected?.id === stage.id, setSelectedId, checkpoint, outcome)
         })
         const errorFrame = h('div', { className: 'rdl-callout' },
           h('div', { className: 'rdl-calloutTitle' }, '错误框架'),
