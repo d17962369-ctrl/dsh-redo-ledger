@@ -203,64 +203,155 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    function badge(label, title) {
-      return h('span', { style: subtle, title }, label)
+    // Cards follow the same two-segment shape and --dsw-* skin tokens as
+    // dsh-better-sidebar's task/subagent cards: identity block on top, a 22px
+    // state bar at the bottom. The stylesheet is tiny and injected once.
+    const CARD_CSS = `
+.rdl-root { display:flex; flex-direction:column; gap:8px; font-size:12px; line-height:1.5; color:var(--dsw-alias-label-primary); padding-bottom:8px; }
+.rdl-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 2px; }
+.rdl-titleWrap { display:flex; align-items:center; gap:5px; min-width:0; }
+.rdl-glyph { color:var(--dsw-alias-state-business-primary); font-size:11px; line-height:1; }
+.rdl-title { font-size:12px; font-weight:600; }
+.rdl-counts { font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); white-space:nowrap; }
+.rdl-card { display:block; width:100%; padding:0; overflow:hidden; text-align:left; color:inherit; font:inherit; cursor:pointer; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-1); }
+.rdl-overview { cursor:default; }
+.rdl-card:hover { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); }
+.rdl-card.is-selected { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 72%,var(--dsw-alias-border-l2)); }
+.rdl-card:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:2px; }
+.rdl-cardTop { display:flex; flex-direction:column; gap:2px; min-width:0; padding:7px 9px 6px; background:var(--dsw-alias-bg-layer-1); background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1)); }
+.rdl-overview .rdl-cardTop { background:var(--dsw-alias-bg-layer-1); background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,var(--dsw-alias-bg-layer-1)); }
+.rdl-card.is-selected .rdl-cardTop { background:var(--dsw-alias-bg-layer-1); background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 13%,var(--dsw-alias-bg-layer-1)); }
+.rdl-cardBadges { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
+.rdl-badge { flex:none; display:inline-flex; align-items:center; padding:0 4px; border:1px solid var(--dsw-alias-border-l2); border-radius:2px; font-size:11px; line-height:16px; color:var(--dsw-alias-label-secondary); white-space:nowrap; }
+.rdl-badge.rdl-ok { color:var(--dsw-alias-state-business-primary); border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 42%,var(--dsw-alias-border-l2)); }
+.rdl-badge.rdl-live { color:var(--dsw-alias-label-primary); border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 40%,transparent); }
+.rdl-badge.rdl-pin { color:var(--dsw-alias-state-business-primary); }
+.rdl-badge.rdl-chip { border-color:transparent; padding-left:0; color:var(--dsw-alias-label-secondary); }
+.rdl-cardName { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; margin-top:1px; font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.rdl-cardText { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; margin-top:1px; font-size:10px; line-height:1.35; color:var(--dsw-alias-label-secondary); }
+.rdl-cardMeta { font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rdl-cardBar { display:flex; align-items:center; gap:5px; height:22px; padding:0 6px 0 8px; overflow:hidden; border-top:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-base); font-size:11px; color:var(--dsw-alias-label-secondary); }
+.rdl-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-border-l2); }
+.rdl-dot.is-live { background:var(--dsw-alias-state-business-primary); }
+.rdl-dot.is-ok { background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 58%,var(--dsw-alias-border-l2)); }
+.rdl-barState { flex:none; }
+.rdl-barActivity { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-state-business-primary); }
+.rdl-stage { display:flex; flex-direction:column; }
+.rdl-detail { display:flex; flex-direction:column; gap:4px; margin:6px 0 0 12px; padding:8px 9px 9px; border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); border-radius:0 8px 8px 0; background:var(--dsw-alias-bg-layer-1); background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 4%,var(--dsw-alias-bg-layer-1)); }
+.rdl-note { display:flex; gap:6px; font-size:11px; }
+.rdl-noteLabel { flex:none; color:var(--dsw-alias-label-secondary); }
+.rdl-subhead { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:4px; font-size:11px; font-weight:600; }
+.rdl-count { font-family:var(--ds-font-family-code,monospace); font-size:10px; font-weight:400; color:var(--dsw-alias-label-secondary); }
+.rdl-list { display:flex; flex-direction:column; gap:2px; margin:0; padding:0; list-style:none; }
+.rdl-checkList li { display:flex; gap:5px; overflow-wrap:anywhere; font-size:11px; line-height:1.45; }
+.rdl-checkList li.is-done { color:var(--dsw-alias-label-secondary); }
+.rdl-checkMark { flex:none; width:13px; font-family:var(--ds-font-family-code,monospace); color:var(--dsw-alias-label-secondary); }
+.rdl-checkList li.is-done .rdl-checkMark { color:var(--dsw-alias-state-business-primary); }
+.rdl-attempt { display:flex; gap:5px; overflow-wrap:anywhere; font-size:11px; line-height:1.45; }
+.rdl-attemptNo { flex:none; padding-top:1px; font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); }
+.rdl-empty { font-size:11px; color:var(--dsw-alias-label-secondary); }
+.rdl-keep { margin-top:4px; }
+.rdl-archive { margin-top:4px; overflow:hidden; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-base); }
+.rdl-archive > summary { cursor:pointer; padding:4px 6px; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.rdl-archive > summary:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
+.rdl-pre { margin:0; padding:6px; max-height:260px; overflow:auto; border-top:1px solid var(--dsw-alias-border-l2); border-radius:0; background:var(--dsw-alias-bg-layer-1); white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; line-height:1.5; }
+.rdl-invariants { border:1px solid var(--dsw-alias-border-l2); border-radius:6px; padding:3px 6px; font-size:11px; }
+.rdl-invariants > summary { cursor:pointer; color:var(--dsw-alias-label-secondary); }
+.rdl-invariants ul { margin:3px 0; padding-left:18px; }
+.rdl-callout { padding:6px 8px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,var(--dsw-alias-border-l2)); border-left:3px solid var(--dsw-alias-state-error-primary); border-radius:6px; background:var(--dsw-alias-bg-layer-1); font-size:11px; }
+.rdl-calloutTitle { font-weight:600; }
+.rdl-calloutLine { color:var(--dsw-alias-label-secondary); }
+`
+
+    function installCardsStyle() {
+      if (typeof document === 'undefined' || !document.head) return
+      let style = document.getElementById('dsh-redo-ledger-card-styles')
+      if (!style) {
+        style = document.createElement('style')
+        style.id = 'dsh-redo-ledger-card-styles'
+        document.head.appendChild(style)
+      }
+      style.textContent = CARD_CSS
+    }
+
+    function badge(label, variant) {
+      return h('span', { className: `rdl-badge${variant ? ` ${variant}` : ''}` }, label)
     }
 
     function stageCard(stage, selected, onSelect, checkpoint) {
+      const total = stage.checks.length
       const done = stage.checks.filter((item) => item.done).length
-      const labels = [
-        stage.id === stage._activeId ? '当前' : null,
-        stage.accepted ? '已验收' : '未验收',
-        stage.pinned ? '★重点' : null,
-        `废案 ${stage.attempts.length}`,
-        `${done}/${stage.checks.length} 项`,
-      ].filter(Boolean)
-      return h('div', { key: stage.id, style: { marginTop: '6px' } },
+      const isActive = stage.id === stage._activeId
+      const status = isActive ? '当前阶段' : stage.accepted ? '已验收' : '未验收'
+      const dotClass = isActive ? 'is-live' : stage.accepted ? 'is-ok' : ''
+      const note = stage.acceptedNote
+        || stage.checks[0]?.text
+        || (stage.attempts[0]?.feedback ? `最近废案：${stage.attempts[0].feedback}` : '还没有验收要求。')
+      return h('div', { key: stage.id, className: 'rdl-stage' },
         h('button', {
           type: 'button',
-          style: selected ? selectedStageButton : stageButton,
+          className: `rdl-card${selected ? ' is-selected' : ''}`,
           onClick: () => onSelect(stage.id),
           'aria-pressed': selected,
         },
-          h('div', { style: line },
-            h('strong', null, `#${stage.id} ${stage.name}`),
-            h('span', { style: muted }, labels.join(' · '))),
-          h('div', { style: { ...muted, fontSize: '11px', marginTop: '2px' } },
-            `重要度 ${stage.importance ?? 'high'}`)),
-        // The detail contains <details>/<summary>, so it must be a sibling of
-        // the select button rather than nested inside interactive content.
+          h('div', { className: 'rdl-cardTop' },
+            h('div', { className: 'rdl-cardBadges' },
+              badge(`阶段 #${stage.id}`, 'rdl-kindBadge'),
+              badge(stage.accepted ? '已验收' : (isActive ? '进行中' : '未验收'), stage.accepted ? 'rdl-ok' : 'rdl-live'),
+              stage.pinned ? badge('★ 重点', 'rdl-pin') : null,
+              badge(`重要度 ${stage.importance ?? 'high'}`, 'rdl-chip'),
+            ),
+            h('div', { className: 'rdl-cardName' }, stage.name),
+            h('div', { className: 'rdl-cardText' }, note),
+            h('div', { className: 'rdl-cardMeta' }, `废案 ${stage.attempts.length} · 验收项 ${done}/${total}`),
+          ),
+          h('div', { className: 'rdl-cardBar' },
+            h('span', { className: `rdl-dot ${dotClass}`.trim(), 'aria-hidden': true }),
+            h('span', { className: 'rdl-barState' }, status),
+            h('span', { className: 'rdl-barActivity' }, selected ? '已展开详情' : '点击查看清单与归档'),
+          ),
+        ),
+        // Keep details outside the button: details/summary must not be
+        // interactive descendants of another button.
         selected ? stageDetail(stage, checkpoint) : null)
     }
 
     function stageDetail(stage, checkpoint) {
+      const total = stage.checks.length
+      const done = stage.checks.filter((item) => item.done).length
       const checks = stage.checks.length === 0
-        ? h('div', { style: muted }, '暂无验收项')
-        : h('ul', { style: { margin: '3px 0', paddingLeft: '18px' } },
+        ? h('div', { className: 'rdl-empty' }, '暂无验收项')
+        : h('ul', { className: 'rdl-list rdl-checkList' },
           stage.checks.map((item, index) => h('li', {
             key: index,
-            style: { textDecoration: item.done ? undefined : 'none', opacity: item.done ? 0.86 : 1 },
-          }, `${item.done ? '☑' : '☐'} ${item.text}`)))
+            className: item.done ? 'is-done' : undefined,
+          },
+            h('span', { className: 'rdl-checkMark', 'aria-hidden': true }, item.done ? '✓' : '□'),
+            h('span', null, item.text))))
       const attempts = stage.attempts.length === 0
-        ? h('div', { style: muted }, '暂无被否尝试')
-        : h('ol', { style: { margin: '3px 0', paddingLeft: '18px' } },
-          stage.attempts.map((attempt, index) => h('li', { key: index },
-            attempt.feedback || '（未填写反馈）')))
+        ? h('div', { className: 'rdl-empty' }, '暂无被否尝试')
+        : h('ol', { className: 'rdl-list' },
+          stage.attempts.map((attempt, index) => h('li', { key: index, className: 'rdl-attempt' },
+            h('span', { className: 'rdl-attemptNo' }, `#${index + 1}`),
+            h('span', null, attempt.feedback || '（未填写反馈）'))))
       const checkpointBox = checkpoint === null
-        ? h('div', { style: { ...muted, marginTop: '4px' } }, '本阶段原文仍在上下文中（未归档）。')
-        : h('details', { style: { marginTop: '4px' }, open: false },
-          h('summary', { style: { cursor: 'pointer' } }, '对齐归档 checkpoint（点击展开范围）'),
-          h('pre', { style: pre }, checkpoint))
-      return h('div', { style: { ...box, marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' } },
-        stage.acceptedNote ? h('div', null, h('strong', null, '验收备注：'), stage.acceptedNote) : null,
-        h('div', null, h('strong', null, '验收清单')),
+        ? h('div', { className: 'rdl-empty rdl-keep' }, '本阶段原文仍在上下文中（未归档）。')
+        : h('details', { className: 'rdl-archive' },
+          h('summary', null, '对齐归档 checkpoint（点击展开范围）'),
+          h('pre', { className: 'rdl-pre' }, checkpoint))
+      return h('div', { className: 'rdl-detail' },
+        stage.acceptedNote ? h('div', { className: 'rdl-note' },
+          h('span', { className: 'rdl-noteLabel' }, '验收备注'),
+          h('span', null, stage.acceptedNote)) : null,
+        h('div', { className: 'rdl-subhead' }, h('span', null, '验收清单'), h('span', { className: 'rdl-count' }, `${done}/${total}`)),
         checks,
-        h('div', null, h('strong', null, '被否尝试（用户反馈）')),
+        h('div', { className: 'rdl-subhead' }, h('span', null, '被否尝试（用户反馈）'), h('span', { className: 'rdl-count' }, `${stage.attempts.length} 次`)),
         attempts,
         checkpointBox)
     }
 
     function apply(ctx) {
+      installCardsStyle()
       const sessions = ctx.sessions ?? ctx.get?.('sessions') ?? null
       function RedoLedgerPanel(props) {
         const sessionId = props.sessionId ?? props.session?.id
@@ -289,15 +380,32 @@ window.__ModuleLoader__.load({
         const selected = byId.get(selectedId) ?? activeStage
 
         if (!sessions) {
-          return h('div', { style: muted }, '重做台账：当前客户端没有会话服务，无法读取事件。')
+          return h('div', { className: 'rdl-root' },
+            h('div', { className: 'rdl-empty' }, '重做台账：当前客户端没有会话服务，无法读取事件。'))
         }
-        const header = h('div', { style: { ...line, justifyContent: 'space-between' } },
-          h('strong', null, '对齐上下文'),
-          h('span', { style: muted }, `${surface.length} 个 surface 节点 · ${checkpoints.length} 个归档`))
+        const header = h('div', { className: 'rdl-head' },
+          h('div', { className: 'rdl-titleWrap' },
+            h('span', { className: 'rdl-glyph', 'aria-hidden': true }, '◈'),
+            h('strong', { className: 'rdl-title' }, '对齐上下文')),
+          h('span', { className: 'rdl-counts' }, `surface ${surface.length} · 归档 ${checkpoints.length}`))
+        const overview = h('div', { className: 'rdl-card rdl-overview' },
+          h('div', { className: 'rdl-cardTop' },
+            h('div', { className: 'rdl-cardBadges' },
+              badge('上下文', 'rdl-kindBadge'),
+              badge('只读视图', 'rdl-chip')),
+            h('div', { className: 'rdl-cardName' }, '对齐上下文 = 模型实际看到的上下文'),
+            h('div', { className: 'rdl-cardText' },
+              '当前只把 surface 节点送给模型；旧阶段由对齐归档替换。原文留在 append-only 日志，可用 redo_ledger_recall 按需回查。'),
+            h('div', { className: 'rdl-cardMeta' }, `${surface.length} 个 surface 节点 · ${checkpoints.length} 个归档 checkpoint`)),
+          h('div', { className: 'rdl-cardBar' },
+            h('span', { className: 'rdl-dot is-live', 'aria-hidden': true }),
+            h('span', { className: 'rdl-barState' }, ledger.stages.length > 0 ? `已载入 ${ledger.stages.length} 个阶段` : '尚未建立阶段'),
+            h('span', { className: 'rdl-barActivity' }, 'surface → 模型上下文')))
         if (ledger.stages.length === 0) {
-          return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', lineHeight: 1.55 } },
+          return h('div', { className: 'rdl-root' },
             header,
-            h('div', { style: muted }, '还没有阶段。用 /redo-ledger stage <名称> 开始。'))
+            overview,
+            h('div', { className: 'rdl-empty' }, '还没有阶段。用 /redo-ledger stage <名称> 开始。'))
         }
         const invariants = ledger.invariants ?? []
         const timeline = ledger.stages.map((stage) => {
@@ -305,17 +413,18 @@ window.__ModuleLoader__.load({
           const checkpoint = checkpointTextFor(stage, checkpoints)
           return stageCard(withActive, selected?.id === stage.id, setSelectedId, checkpoint)
         })
-        const errorFrame = h('div', { style: { ...box, marginTop: '8px' } },
-          h('strong', null, '错误框架'),
-          h('div', { style: { ...muted, fontSize: '11px' } }, '原文证据优先：只把用户写下的反馈标为废案；没有写出的原因标「未判定」，不要补造。'),
-          h('div', { style: { ...muted, fontSize: '11px' } }, '对齐归档是归纳，不是原文；需要精确字句时用 redo_ledger_recall 回查并对照 seq。'))
-        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', lineHeight: 1.55 } },
+        const errorFrame = h('div', { className: 'rdl-callout' },
+          h('div', { className: 'rdl-calloutTitle' }, '错误框架'),
+          h('div', { className: 'rdl-calloutLine' }, '原文证据优先：只把用户写下的反馈标为废案；没有写出的原因标「未判定」，不要补造。'),
+          h('div', { className: 'rdl-calloutLine' }, '对齐归档是归纳，不是原文；需要精确字句时用 redo_ledger_recall 回查并对照 seq。'))
+        return h('div', { className: 'rdl-root' },
           header,
-          eventWindow?.hasMore ? h('div', { style: muted }, '事件窗口提示 hasMore；更早的阶段需要重新加载会话或使用 recall。') : null,
+          overview,
+          eventWindow?.hasMore ? h('div', { className: 'rdl-empty' }, '事件窗口提示 hasMore；更早的阶段需要重新加载会话或使用 recall。') : null,
           timeline,
-          invariants.length > 0 ? h('details', { style: { marginTop: '4px' } },
+          invariants.length > 0 ? h('details', { className: 'rdl-invariants' },
             h('summary', null, `永久硬约束（${invariants.length}）`),
-            h('ul', { style: { margin: '3px 0', paddingLeft: '18px' } },
+            h('ul', null,
               invariants.map((item, index) => h('li', { key: index }, item.text)))) : null,
           errorFrame)
       }
