@@ -325,7 +325,7 @@ window.__ModuleLoader__.load({
 .rdl-openMapBtn { position:absolute; top:5px; right:6px; z-index:2; padding:1px 6px; border:1px solid var(--dsw-alias-border-l2); border-radius:5px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; line-height:16px; cursor:pointer; }
 .rdl-openMapBtn:hover { color:var(--dsw-alias-state-business-primary); border-color:var(--dsw-alias-state-business-primary); }
 .rdl-openMapBtn:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:1px; }
-.rdl-mapOverlay { position:fixed; inset:0; z-index:2147483000; display:flex; flex-direction:column; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); -webkit-backdrop-filter:blur(26px) saturate(1.1); backdrop-filter:blur(26px) saturate(1.1); font-size:13px; line-height:1.5; }
+.rdl-mapOverlay { position:fixed; inset:0; z-index:2147483000; display:flex; flex-direction:column; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); -webkit-backdrop-filter:blur(26px) saturate(1.1); backdrop-filter:blur(26px) saturate(1.1); font-size:13px; line-height:1.5; -webkit-app-region:no-drag; }
 .rdl-mapHeader { flex:none; display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); }
 .rdl-mapHeaderMark { flex:none; color:var(--dsw-alias-state-business-primary); font-size:20px; line-height:1; }
 .rdl-mapHeading { min-width:0; display:flex; flex-direction:column; gap:1px; }
@@ -341,7 +341,7 @@ window.__ModuleLoader__.load({
 .rdl-mapContent { position:relative; }
 .rdl-mapCanvas { position:absolute; }
 .rdl-mapSvg { position:absolute; top:0; left:0; overflow:visible; pointer-events:none; }
-.rdl-mapEdge { fill:none; stroke:var(--dsw-alias-label-tertiary); stroke-width:1.5; stroke-linecap:round; }
+.rdl-mapEdge { fill:none; stroke:var(--dsw-alias-label-tertiary); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .rdl-mapEdge.is-wrong { stroke:color-mix(in srgb,var(--dsw-alias-state-error-primary) 67%,var(--dsw-alias-label-tertiary)); stroke-width:1.25; stroke-dasharray:3 3; opacity:.76; }
 .rdl-mapNode { position:absolute; box-sizing:border-box; display:flex; flex-direction:column; padding:0; overflow:hidden; text-align:left; color:var(--dsw-alias-label-primary); font:inherit; cursor:pointer; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-1); }
 .rdl-mapNode:hover { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); }
@@ -517,13 +517,17 @@ window.__ModuleLoader__.load({
         const y1 = from.y
         const x2 = to.x + to.w / 2
         const y2 = to.y + to.h
-        return `M ${x1} ${y1} C ${x1} ${y1 - 24} ${x2} ${y2 + 30} ${x2} ${y2}`
+        // 同一阶段的废案用垂直分支汇入水平总线，再从正中垂直进入正确方案。
+        // 直角折线（而不是斜曲线）让同阶段连线与跨阶段的水平连线垂直。
+        const busY = Math.round((y1 + y2) / 2)
+        return `M ${x1} ${y1} V ${busY} H ${x2} V ${y2}`
       }
       const x1 = from.x + from.w
       const y1 = from.y + from.h / 2
       const x2 = to.x
       const y2 = to.y + to.h / 2
-      return `M ${x1} ${y1} C ${x1 + 34} ${y1} ${x2 - 34} ${y2} ${x2} ${y2}`
+      // 各阶段正确方案同高：跨阶段连线为一条严格的水平线。
+      return `M ${x1} ${y1} L ${x2} ${y2}`
     }
 
     function buildMapModel(ledger, events) {
@@ -597,9 +601,21 @@ window.__ModuleLoader__.load({
       })
       const [viewport, setViewport] = React.useState(viewportSize)
       const scrollRef = React.useRef(null)
+      const overlayRef = React.useRef(null)
       const offsetX = Math.floor(viewport.w / 2)
       const offsetY = Math.floor(viewport.h / 2)
       const totalAttempts = ledger.stages.reduce((sum, stage) => sum + (stage.attempts?.length ?? 0), 0)
+
+      // DSH 的会话面板在 document 的 pointerdown 气泡阶段监听“点击外部”并
+      // 关闭整个面板。地图通过 portal 挂在 body 上，所以必须在捕获阶段截住
+      // 这个事件；否则点地图空白会让面板卸载，连 mapFocus 状态一起消失。
+      React.useEffect(() => {
+        const overlay = overlayRef.current
+        if (!overlay) return undefined
+        const isolatePointerDown = (event) => event.stopPropagation()
+        overlay.addEventListener('pointerdown', isolatePointerDown, true)
+        return () => overlay.removeEventListener('pointerdown', isolatePointerDown, true)
+      }, [])
 
       React.useEffect(() => {
         const onResize = () => setViewport(viewportSize())
@@ -717,16 +733,21 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'rdl-drawerEmpty' }, '这个范围内没有可显示的消息。')
             : messageRows)) : null
 
-      return h('div', { className: 'rdl-mapOverlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '重做台账 · 方案地图' },
+      return h('div', { ref: overlayRef, className: 'rdl-mapOverlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '重做台账 · 方案地图' },
         h('div', { className: 'rdl-mapHeader' },
           h('span', { className: 'rdl-mapHeaderMark', 'aria-hidden': true }, '◈'),
           h('div', { className: 'rdl-mapHeading' },
             h('h2', { className: 'rdl-mapTitle' }, '方案地图'),
             h('div', { className: 'rdl-mapSub' }, '每个阶段上方是正确方案、下方是被否方案；点击卡片依次展开对话摘要 → 原版上下文。')),
+          h('button', {
+            type: 'button',
+            className: 'rdl-mapClose',
+            title: '返回台账（Esc）',
+            onClick: onClose,
+          }, '← 返回台账'),
           h('div', { className: 'rdl-mapHeaderRight' },
             h('span', { className: 'rdl-mapStat' }, `阶段 ${ledger.stages.length}`),
-            h('span', { className: 'rdl-mapStat' }, `错误方案 ${totalAttempts}`),
-            h('button', { type: 'button', className: 'rdl-mapClose', onClick: onClose }, '← 返回台账'))),
+            h('span', { className: 'rdl-mapStat' }, `错误方案 ${totalAttempts}`))),
         h('div', { className: 'rdl-mapBody' },
           h('div', { className: 'rdl-mapScroll', ref: scrollRef },
             h('div', { className: 'rdl-mapContent', style: { width: model.width + viewport.w, height: model.height + viewport.h } },
