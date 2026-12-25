@@ -337,7 +337,8 @@ window.__ModuleLoader__.load({
 .rdl-mapClose:hover { border-color:var(--dsw-alias-state-business-primary); color:var(--dsw-alias-state-business-primary); }
 .rdl-mapClose:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:1px; }
 .rdl-mapBody { position:relative; flex:1; min-height:0; }
-.rdl-mapScroll { position:absolute; inset:0; overflow:auto; background-color:var(--dsw-alias-bg-base); background-image:radial-gradient(circle,var(--dsw-alias-border-l1) 0.6px,transparent 0.6px); background-size:16px 16px; }
+.rdl-mapScroll { position:absolute; inset:0; overflow:auto; cursor:grab; background-color:var(--dsw-alias-bg-base); background-image:radial-gradient(circle,var(--dsw-alias-border-l1) 0.6px,transparent 0.6px); background-size:16px 16px; }
+.rdl-mapScroll.is-dragging { cursor:grabbing; user-select:none; }
 .rdl-mapContent { position:relative; }
 .rdl-mapCanvas { position:absolute; }
 .rdl-mapSvg { position:absolute; top:0; left:0; overflow:visible; pointer-events:none; }
@@ -518,16 +519,15 @@ window.__ModuleLoader__.load({
         const x2 = to.x + to.w / 2
         const y2 = to.y + to.h
         // 同一阶段的废案用垂直分支汇入水平总线，再从正中垂直进入正确方案。
-        // 直角折线（而不是斜曲线）让同阶段连线与跨阶段的水平连线垂直。
+        // 直角折线（而不是斜曲线）让同阶段连线与跨阶段的竖直连线垂直。
         const busY = Math.round((y1 + y2) / 2)
         return `M ${x1} ${y1} V ${busY} H ${x2} V ${y2}`
       }
-      const x1 = from.x + from.w
-      const y1 = from.y + from.h / 2
-      const x2 = to.x
-      const y2 = to.y + to.h / 2
-      // 各阶段正确方案同高：跨阶段连线为一条严格的水平线。
-      return `M ${x1} ${y1} L ${x2} ${y2}`
+      const x = from.x + from.w / 2
+      const y1 = from.y + from.h
+      const y2 = to.y
+      // 各阶段自上而下居中排列：相邻正确方案共用同一条 x 轴，连线为竖直线。
+      return `M ${x} ${y1} L ${x} ${y2}`
     }
 
     function buildMapModel(ledger, events) {
@@ -536,19 +536,25 @@ window.__ModuleLoader__.load({
       const nodes = []
       const edges = []
       const stageBoxes = {}
+      const columnWidths = stages.map((stage) => {
+        const count = stage.attempts?.length ?? 0
+        const wrongRowWidth = count === 0 ? 0 : count * MAP_LAYOUT.wrongW + (count - 1) * MAP_LAYOUT.nodeGap
+        return Math.max(MAP_LAYOUT.correctW, wrongRowWidth)
+      })
+      const width = Math.max(640, Math.max(0, ...columnWidths) + 128)
+      const centerX = width / 2
       let previousCorrect = null
-      let x = 48
-      let bottom = 0
+      let y = MAP_LAYOUT.top
       for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
         const stage = stages[stageIndex]
         const next = stages[stageIndex + 1]
         const attempts = stage.attempts ?? []
         const count = attempts.length
         const wrongRowWidth = count === 0 ? 0 : count * MAP_LAYOUT.wrongW + (count - 1) * MAP_LAYOUT.nodeGap
-        const columnWidth = Math.max(MAP_LAYOUT.correctW, wrongRowWidth)
-        const correctY = MAP_LAYOUT.top
+        const columnWidth = columnWidths[stageIndex]
+        const correctY = y
         const wrongY = correctY + MAP_LAYOUT.correctH + MAP_LAYOUT.rowGap
-        const correctX = x + (columnWidth - MAP_LAYOUT.correctW) / 2
+        const correctX = centerX - MAP_LAYOUT.correctW / 2
         const stageEnd = next && Number.isFinite(next.startSeq)
           ? next.startSeq - 1
           : (Number.isFinite(stage.acceptedSeq) ? stage.acceptedSeq : lastSeq)
@@ -568,7 +574,7 @@ window.__ModuleLoader__.load({
           const endSeq = Number.isFinite(attempts[attemptIndex].startSeq) ? attempts[attemptIndex].startSeq - 1 : undefined
           const wrong = {
             key: `wrong:${stage.id}:${attemptIndex}`, kind: 'wrong', stageId: stage.id, stage, index: attemptIndex,
-            x: x + (columnWidth - wrongRowWidth) / 2 + attemptIndex * (MAP_LAYOUT.wrongW + MAP_LAYOUT.nodeGap),
+            x: centerX - wrongRowWidth / 2 + attemptIndex * (MAP_LAYOUT.wrongW + MAP_LAYOUT.nodeGap),
             y: wrongY, w: MAP_LAYOUT.wrongW, h: MAP_LAYOUT.wrongH,
             startSeq, endSeq,
             title: `错误方案 #${attemptIndex + 1}`,
@@ -580,14 +586,13 @@ window.__ModuleLoader__.load({
         if (previousCorrect) edges.push({ kind: 'main', from: previousCorrect, to: correct, d: mapPath(previousCorrect, correct, 'main') })
         previousCorrect = correct
         const boxBottom = count > 0 ? wrongY + MAP_LAYOUT.wrongH : correctY + MAP_LAYOUT.correctH
-        stageBoxes[stage.id] = { x, y: correctY, w: columnWidth, h: boxBottom - correctY }
-        bottom = Math.max(bottom, boxBottom)
-        x += columnWidth + MAP_LAYOUT.stageGap
+        stageBoxes[stage.id] = { x: centerX - columnWidth / 2, y: correctY, w: columnWidth, h: boxBottom - correctY }
+        y = boxBottom + MAP_LAYOUT.stageGap
       }
       return {
         nodes, edges, stageBoxes,
-        width: Math.max(640, x - MAP_LAYOUT.stageGap + 48),
-        height: Math.max(360, bottom + 88),
+        width,
+        height: Math.max(360, y - MAP_LAYOUT.stageGap + 88),
       }
     }
 
@@ -595,6 +600,7 @@ window.__ModuleLoader__.load({
       const { ledger, events, focusStageId, focusNonce, onClose } = props
       const model = React.useMemo(() => buildMapModel(ledger, events), [ledger, events])
       const [detail, setDetail] = React.useState(null)
+      const [dragging, setDragging] = React.useState(false)
       const viewportSize = () => ({
         w: typeof window === 'undefined' ? 1200 : window.innerWidth,
         h: typeof window === 'undefined' ? 800 : window.innerHeight,
@@ -602,6 +608,7 @@ window.__ModuleLoader__.load({
       const [viewport, setViewport] = React.useState(viewportSize)
       const scrollRef = React.useRef(null)
       const overlayRef = React.useRef(null)
+      const panRef = React.useRef(null)
       const offsetX = Math.floor(viewport.w / 2)
       const offsetY = Math.floor(viewport.h / 2)
       const totalAttempts = ledger.stages.reduce((sum, stage) => sum + (stage.attempts?.length ?? 0), 0)
@@ -612,9 +619,45 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const overlay = overlayRef.current
         if (!overlay) return undefined
-        const isolatePointerDown = (event) => event.stopPropagation()
+        const isolatePointerDown = (event) => {
+          event.stopPropagation()
+          const scroller = scrollRef.current
+          const target = event.target
+          if (event.button !== 0 || !scroller || !target || typeof target.closest !== 'function') return
+          if (!scroller.contains(target) || target.closest('button, a, summary, input, select, textarea')) return
+          panRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX, startY: event.clientY,
+            scrollLeft: scroller.scrollLeft, scrollTop: scroller.scrollTop,
+          }
+          setDragging(true)
+          event.preventDefault()
+          try { overlay.setPointerCapture(event.pointerId) } catch {}
+        }
+        const movePointer = (event) => {
+          const pan = panRef.current
+          if (!pan || pan.pointerId !== event.pointerId) return
+          const scroller = scrollRef.current
+          if (!scroller) return
+          scroller.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX)
+          scroller.scrollTop = pan.scrollTop - (event.clientY - pan.startY)
+        }
+        const endPointer = (event) => {
+          if (!panRef.current || panRef.current.pointerId !== event.pointerId) return
+          panRef.current = null
+          setDragging(false)
+          try { overlay.releasePointerCapture(event.pointerId) } catch {}
+        }
         overlay.addEventListener('pointerdown', isolatePointerDown, true)
-        return () => overlay.removeEventListener('pointerdown', isolatePointerDown, true)
+        overlay.addEventListener('pointermove', movePointer)
+        overlay.addEventListener('pointerup', endPointer)
+        overlay.addEventListener('pointercancel', endPointer)
+        return () => {
+          overlay.removeEventListener('pointerdown', isolatePointerDown, true)
+          overlay.removeEventListener('pointermove', movePointer)
+          overlay.removeEventListener('pointerup', endPointer)
+          overlay.removeEventListener('pointercancel', endPointer)
+        }
       }, [])
 
       React.useEffect(() => {
@@ -749,7 +792,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'rdl-mapStat' }, `阶段 ${ledger.stages.length}`),
             h('span', { className: 'rdl-mapStat' }, `错误方案 ${totalAttempts}`))),
         h('div', { className: 'rdl-mapBody' },
-          h('div', { className: 'rdl-mapScroll', ref: scrollRef },
+          h('div', { className: `rdl-mapScroll${dragging ? ' is-dragging' : ''}`, ref: scrollRef },
             h('div', { className: 'rdl-mapContent', style: { width: model.width + viewport.w, height: model.height + viewport.h } },
               h('div', { className: 'rdl-mapCanvas', style: { left: offsetX, top: offsetY, width: model.width, height: model.height } },
                 h('svg', { className: 'rdl-mapSvg', width: model.width, height: model.height, viewBox: `0 0 ${model.width} ${model.height}`, 'aria-hidden': true },
@@ -757,7 +800,7 @@ window.__ModuleLoader__.load({
                     key: `edge${index}`, className: `rdl-mapEdge${edge.kind === 'wrong' ? ' is-wrong' : ''}`, d: edge.d,
                   }))),
                 ...nodes))),
-          h('div', { className: 'rdl-mapHint' }, '方案地图是当前台账 / 原文索引的只读视图 · Esc 返回'),
+          h('div', { className: 'rdl-mapHint' }, '方案地图是当前台账 / 原文索引的只读视图 · 空白处按住拖动平移 · Esc 返回'),
           drawer))
     }
 
