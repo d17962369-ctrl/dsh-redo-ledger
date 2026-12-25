@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-redo-ledger',
   factory(require) {
     const React = require('react')
+    const ReactDOM = require('react-dom')
     const h = React.createElement
 
     const EMPTY_WINDOW = Object.freeze({ entries: [], hasMore: false, revision: 0, change: 'reset' })
@@ -269,6 +270,7 @@ window.__ModuleLoader__.load({
 .rdl-badge.rdl-live { color:var(--dsw-alias-label-primary); border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 40%,transparent); }
 .rdl-badge.rdl-pin { color:var(--dsw-alias-state-business-primary); }
 .rdl-badge.rdl-chip { border-color:transparent; padding-left:0; color:var(--dsw-alias-label-secondary); }
+.rdl-badge.rdl-bad { color:var(--dsw-alias-state-error-primary); border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,var(--dsw-alias-border-l2)); }
 .rdl-cardName { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; margin-top:1px; font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
 .rdl-cardText { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; margin-top:1px; font-size:10px; line-height:1.35; color:var(--dsw-alias-label-secondary); }
 .rdl-cardMeta { font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -276,6 +278,7 @@ window.__ModuleLoader__.load({
 .rdl-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--dsw-alias-border-l2); }
 .rdl-dot.is-live { background:var(--dsw-alias-state-business-primary); }
 .rdl-dot.is-ok { background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 58%,var(--dsw-alias-border-l2)); }
+.rdl-dot.is-error { background:var(--dsw-alias-state-error-primary); }
 .rdl-barState { flex:none; }
 .rdl-barActivity { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-state-business-primary); }
 .rdl-stage { display:flex; flex-direction:column; }
@@ -312,6 +315,69 @@ window.__ModuleLoader__.load({
 .rdl-callout { padding:6px 8px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,var(--dsw-alias-border-l2)); border-left:3px solid var(--dsw-alias-state-error-primary); border-radius:6px; background:var(--dsw-alias-bg-layer-1); font-size:11px; }
 .rdl-calloutTitle { font-weight:600; }
 .rdl-calloutLine { color:var(--dsw-alias-label-secondary); }
+.rdl-headRight { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:5px; }
+.rdl-mapBtn { flex:none; padding:2px 7px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); border-radius:6px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-state-business-primary); font:inherit; font-size:11px; font-weight:600; cursor:pointer; }
+.rdl-mapBtn:hover { border-color:var(--dsw-alias-state-business-primary); }
+.rdl-mapBtn:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:1px; }
+.rdl-mapBtn:disabled { opacity:.42; cursor:default; }
+.rdl-cardWrap { position:relative; }
+.rdl-stage .rdl-cardBadges { padding-right:37px; }
+.rdl-openMapBtn { position:absolute; top:5px; right:6px; z-index:2; padding:1px 6px; border:1px solid var(--dsw-alias-border-l2); border-radius:5px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; line-height:16px; cursor:pointer; }
+.rdl-openMapBtn:hover { color:var(--dsw-alias-state-business-primary); border-color:var(--dsw-alias-state-business-primary); }
+.rdl-openMapBtn:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:1px; }
+.rdl-mapOverlay { position:fixed; inset:0; z-index:2147483000; display:flex; flex-direction:column; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); -webkit-backdrop-filter:blur(26px) saturate(1.1); backdrop-filter:blur(26px) saturate(1.1); font-size:13px; line-height:1.5; }
+.rdl-mapHeader { flex:none; display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); }
+.rdl-mapHeaderMark { flex:none; color:var(--dsw-alias-state-business-primary); font-size:20px; line-height:1; }
+.rdl-mapHeading { min-width:0; display:flex; flex-direction:column; gap:1px; }
+.rdl-mapTitle { margin:0; font-size:15px; font-weight:700; color:var(--dsw-alias-label-primary); }
+.rdl-mapSub { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.rdl-mapHeaderRight { margin-left:auto; flex:none; display:flex; align-items:center; gap:8px; }
+.rdl-mapStat { padding:1px 7px; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); white-space:nowrap; }
+.rdl-mapClose { padding:4px 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+.rdl-mapClose:hover { border-color:var(--dsw-alias-state-business-primary); color:var(--dsw-alias-state-business-primary); }
+.rdl-mapClose:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:1px; }
+.rdl-mapBody { position:relative; flex:1; min-height:0; }
+.rdl-mapScroll { position:absolute; inset:0; overflow:auto; background-color:var(--dsw-alias-bg-base); background-image:radial-gradient(circle,var(--dsw-alias-border-l1) 0.6px,transparent 0.6px); background-size:16px 16px; }
+.rdl-mapContent { position:relative; }
+.rdl-mapCanvas { position:absolute; }
+.rdl-mapSvg { position:absolute; top:0; left:0; overflow:visible; pointer-events:none; }
+.rdl-mapEdge { fill:none; stroke:var(--dsw-alias-label-tertiary); stroke-width:1.5; stroke-linecap:round; }
+.rdl-mapEdge.is-wrong { stroke:color-mix(in srgb,var(--dsw-alias-state-error-primary) 67%,var(--dsw-alias-label-tertiary)); stroke-width:1.25; stroke-dasharray:3 3; opacity:.76; }
+.rdl-mapNode { position:absolute; box-sizing:border-box; display:flex; flex-direction:column; padding:0; overflow:hidden; text-align:left; color:var(--dsw-alias-label-primary); font:inherit; cursor:pointer; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-1); }
+.rdl-mapNode:hover { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); }
+.rdl-mapNode.is-correct { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 56%,var(--dsw-alias-border-l2)); }
+.rdl-mapNode.is-wrong { border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 36%,var(--dsw-alias-border-l2)); }
+.rdl-mapNode.is-current { border-color:var(--dsw-alias-state-business-primary); border-width:2px; }
+.rdl-mapNode.is-open { outline:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,transparent); outline-offset:2px; }
+.rdl-mapNode.is-wrong.is-open { outline-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 64%,transparent); }
+.rdl-mapNode:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:2px; }
+.rdl-mapNodeTop { flex:1; min-height:0; display:flex; flex-direction:column; gap:2px; padding:7px 9px 5px; background:var(--dsw-alias-bg-layer-1); background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1)); }
+.rdl-mapNode.is-wrong .rdl-mapNodeTop { background-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 4.5%,var(--dsw-alias-bg-layer-1)); }
+.rdl-mapBadges { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
+.rdl-mapName { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; font-size:12px; font-weight:600; line-height:1.35; color:var(--dsw-alias-label-primary); }
+.rdl-mapReasonLabel { margin-top:1px; font-size:10px; font-weight:600; letter-spacing:.01em; color:var(--dsw-alias-state-business-primary); }
+.rdl-mapNode.is-wrong .rdl-mapReasonLabel { color:var(--dsw-alias-state-error-primary); }
+.rdl-mapText { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; overflow-wrap:anywhere; font-size:10.5px; line-height:1.4; color:var(--dsw-alias-label-secondary); }
+.rdl-mapNode.is-correct .rdl-mapText { -webkit-line-clamp:3; }
+.rdl-mapNodeBar { flex:none; display:flex; align-items:center; gap:5px; height:23px; padding:0 5px 0 8px; overflow:hidden; border-top:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-base); font-size:10px; color:var(--dsw-alias-label-secondary); }
+.rdl-mapBarText { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.rdl-mapExpand { flex:none; display:flex; align-items:center; justify-content:center; width:17px; height:17px; border:1px solid var(--dsw-alias-border-l2); border-radius:4px; background:var(--dsw-alias-bg-layer-1); font-family:var(--ds-font-family-code,monospace); font-size:12px; line-height:1; color:var(--dsw-alias-label-secondary); }
+.rdl-mapNode.is-open .rdl-mapExpand { color:var(--dsw-alias-state-business-primary); border-color:var(--dsw-alias-state-business-primary); }
+.rdl-mapHint { position:absolute; left:20px; bottom:12px; z-index:4; pointer-events:none; padding:3px 8px; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-layer-1); font-size:10px; color:var(--dsw-alias-label-secondary); }
+.rdl-drawer { position:absolute; top:12px; right:12px; bottom:12px; z-index:5; display:flex; flex-direction:column; width:min(430px,60vw); overflow:hidden; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-alias-bg-layer-1); }
+.rdl-drawerHead { flex:none; display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border-bottom:1px solid var(--dsw-alias-border-l2); }
+.rdl-drawerTitles { min-width:0; flex:1; display:flex; flex-direction:column; gap:2px; }
+.rdl-drawerTitle { font-size:13px; font-weight:700; }
+.rdl-drawerMeta { font-size:10px; color:var(--dsw-alias-label-secondary); }
+.rdl-drawerClose { flex:none; padding:2px 8px; border:1px solid var(--dsw-alias-border-l2); border-radius:5px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; cursor:pointer; }
+.rdl-drawerClose:hover { border-color:var(--dsw-alias-state-business-primary); color:var(--dsw-alias-state-business-primary); }
+.rdl-drawerHint { flex:none; padding:6px 12px; border-bottom:1px solid var(--dsw-alias-border-l2); font-size:10px; color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-base); }
+.rdl-drawerBody { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:10px 12px 16px; }
+.rdl-drawerEmpty { padding:8px; border:1px dashed var(--dsw-alias-border-l2); border-radius:6px; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.rdl-msg { padding:7px 9px; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-base); }
+.rdl-msg.is-user { background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 5%,var(--dsw-alias-bg-layer-1)); }
+.rdl-msgRole { margin-bottom:3px; font-family:var(--ds-font-family-code,monospace); font-size:10px; color:var(--dsw-alias-label-secondary); }
+.rdl-msgText { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; line-height:1.55; color:var(--dsw-alias-label-primary); }
 `
 
     function installCardsStyle() {
@@ -329,7 +395,7 @@ window.__ModuleLoader__.load({
       return h('span', { className: `rdl-badge${variant ? ` ${variant}` : ''}` }, label)
     }
 
-    function stageCard(stage, selected, onSelect, checkpoint, outcome) {
+    function stageCard(stage, selected, onSelect, checkpoint, outcome, onOpenMap) {
       const total = stage.checks.length
       const done = stage.checks.filter((item) => item.done).length
       const isActive = stage.id === stage._activeId
@@ -339,28 +405,40 @@ window.__ModuleLoader__.load({
         ? '这个阶段已验收，暂无可提取的最终回答概括。'
         : '阶段还在进行中，收口后会显示最终交付的概括。')
       return h('div', { key: stage.id, className: 'rdl-stage' },
-        h('button', {
-          type: 'button',
-          className: `rdl-card${selected ? ' is-selected' : ''}`,
-          onClick: () => onSelect(stage.id),
-          'aria-pressed': selected,
-        },
-          h('div', { className: 'rdl-cardTop' },
-            h('div', { className: 'rdl-cardBadges' },
-              badge(`阶段 #${stage.id}`, 'rdl-kindBadge'),
-              badge(stage.accepted ? '已验收' : (isActive ? '进行中' : '未验收'), stage.accepted ? 'rdl-ok' : 'rdl-live'),
-              stage.pinned ? badge('★ 重点', 'rdl-pin') : null,
-              badge(`重要度 ${stage.importance ?? 'high'}`, 'rdl-chip'),
+        h('div', { className: 'rdl-cardWrap' },
+          h('button', {
+            type: 'button',
+            className: `rdl-card${selected ? ' is-selected' : ''}`,
+            onClick: () => onSelect(stage.id),
+            'aria-pressed': selected,
+          },
+            h('div', { className: 'rdl-cardTop' },
+              h('div', { className: 'rdl-cardBadges' },
+                badge(`阶段 #${stage.id}`, 'rdl-kindBadge'),
+                badge(stage.accepted ? '已验收' : (isActive ? '进行中' : '未验收'), stage.accepted ? 'rdl-ok' : 'rdl-live'),
+                stage.pinned ? badge('★ 重点', 'rdl-pin') : null,
+                badge(`重要度 ${stage.importance ?? 'high'}`, 'rdl-chip'),
+              ),
+              h('div', { className: 'rdl-cardName' }, stage.name),
+              h('div', { className: 'rdl-cardText' }, note),
+              h('div', { className: 'rdl-cardMeta' }, `废案 ${stage.attempts.length} · 验收项 ${done}/${total}`),
             ),
-            h('div', { className: 'rdl-cardName' }, stage.name),
-            h('div', { className: 'rdl-cardText' }, note),
-            h('div', { className: 'rdl-cardMeta' }, `废案 ${stage.attempts.length} · 验收项 ${done}/${total}`),
+            h('div', { className: 'rdl-cardBar' },
+              h('span', { className: `rdl-dot ${dotClass}`.trim(), 'aria-hidden': true }),
+              h('span', { className: 'rdl-barState' }, status),
+              h('span', { className: 'rdl-barActivity' }, selected ? '已展开阶段概括' : '点击查看这个阶段做了什么'),
+            ),
           ),
-          h('div', { className: 'rdl-cardBar' },
-            h('span', { className: `rdl-dot ${dotClass}`.trim(), 'aria-hidden': true }),
-            h('span', { className: 'rdl-barState' }, status),
-            h('span', { className: 'rdl-barActivity' }, selected ? '已展开阶段概括' : '点击查看这个阶段做了什么'),
-          ),
+          h('button', {
+            type: 'button',
+            className: 'rdl-openMapBtn',
+            title: '在方案地图中查看这个阶段',
+            'aria-label': `在方案地图中查看阶段 #${stage.id}「${stage.name}」`,
+            onClick: (event) => {
+              event.stopPropagation()
+              onOpenMap(stage.id)
+            },
+          }, '详情'),
         ),
         // Keep details outside the button: details/summary must not be
         // interactive descendants of another button.
@@ -415,6 +493,253 @@ window.__ModuleLoader__.load({
         checkpointBox)
     }
 
+    const MAP_LAYOUT = Object.freeze({
+      correctW: 250, correctH: 158, wrongW: 196, wrongH: 112,
+      nodeGap: 16, stageGap: 86, rowGap: 54, top: 24,
+    })
+
+    function isAlignedUserMessage(event) {
+      if (event?.type !== 'user/message') return false
+      const kind = event.data?.source?.kind
+      return !kind || kind === 'user'
+    }
+
+    function mapSpeaker(event) {
+      if (event.type === 'assistant/message') return 'ASSISTANT'
+      if (event.type === 'system/message') return 'SYSTEM'
+      const kind = event.data?.source?.kind
+      return kind && kind !== 'user' ? `USER · ${kind}` : 'USER'
+    }
+
+    function mapPath(from, to, kind) {
+      if (kind === 'wrong') {
+        const x1 = from.x + from.w / 2
+        const y1 = from.y
+        const x2 = to.x + to.w / 2
+        const y2 = to.y + to.h
+        return `M ${x1} ${y1} C ${x1} ${y1 - 24} ${x2} ${y2 + 30} ${x2} ${y2}`
+      }
+      const x1 = from.x + from.w
+      const y1 = from.y + from.h / 2
+      const x2 = to.x
+      const y2 = to.y + to.h / 2
+      return `M ${x1} ${y1} C ${x1 + 34} ${y1} ${x2 - 34} ${y2} ${x2} ${y2}`
+    }
+
+    function buildMapModel(ledger, events) {
+      const stages = ledger.stages ?? []
+      const lastSeq = events.reduce((max, event) => Number.isFinite(event.seq) ? Math.max(max, event.seq) : max, 0)
+      const nodes = []
+      const edges = []
+      const stageBoxes = {}
+      let previousCorrect = null
+      let x = 48
+      let bottom = 0
+      for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
+        const stage = stages[stageIndex]
+        const next = stages[stageIndex + 1]
+        const attempts = stage.attempts ?? []
+        const count = attempts.length
+        const wrongRowWidth = count === 0 ? 0 : count * MAP_LAYOUT.wrongW + (count - 1) * MAP_LAYOUT.nodeGap
+        const columnWidth = Math.max(MAP_LAYOUT.correctW, wrongRowWidth)
+        const correctY = MAP_LAYOUT.top
+        const wrongY = correctY + MAP_LAYOUT.correctH + MAP_LAYOUT.rowGap
+        const correctX = x + (columnWidth - MAP_LAYOUT.correctW) / 2
+        const stageEnd = next && Number.isFinite(next.startSeq)
+          ? next.startSeq - 1
+          : (Number.isFinite(stage.acceptedSeq) ? stage.acceptedSeq : lastSeq)
+        const correctStart = count > 0 && Number.isFinite(attempts[count - 1].startSeq)
+          ? attempts[count - 1].startSeq
+          : stage.startSeq
+        const correct = {
+          key: `correct:${stage.id}`, kind: 'correct', stageId: stage.id, stage, index: -1,
+          x: correctX, y: correctY, w: MAP_LAYOUT.correctW, h: MAP_LAYOUT.correctH,
+          startSeq: correctStart, endSeq: Number.isFinite(stage.acceptedSeq) ? stage.acceptedSeq : stageEnd,
+          title: stage.name,
+          reason: describeStageOutcome(stage, events, stages),
+        }
+        nodes.push(correct)
+        for (let attemptIndex = 0; attemptIndex < count; attemptIndex += 1) {
+          const startSeq = attemptIndex === 0 ? stage.startSeq : attempts[attemptIndex - 1].startSeq
+          const endSeq = Number.isFinite(attempts[attemptIndex].startSeq) ? attempts[attemptIndex].startSeq - 1 : undefined
+          const wrong = {
+            key: `wrong:${stage.id}:${attemptIndex}`, kind: 'wrong', stageId: stage.id, stage, index: attemptIndex,
+            x: x + (columnWidth - wrongRowWidth) / 2 + attemptIndex * (MAP_LAYOUT.wrongW + MAP_LAYOUT.nodeGap),
+            y: wrongY, w: MAP_LAYOUT.wrongW, h: MAP_LAYOUT.wrongH,
+            startSeq, endSeq,
+            title: `错误方案 #${attemptIndex + 1}`,
+            reason: attempts[attemptIndex].feedback || '（未填写反馈）',
+          }
+          nodes.push(wrong)
+          edges.push({ kind: 'wrong', from: wrong, to: correct, d: mapPath(wrong, correct, 'wrong') })
+        }
+        if (previousCorrect) edges.push({ kind: 'main', from: previousCorrect, to: correct, d: mapPath(previousCorrect, correct, 'main') })
+        previousCorrect = correct
+        const boxBottom = count > 0 ? wrongY + MAP_LAYOUT.wrongH : correctY + MAP_LAYOUT.correctH
+        stageBoxes[stage.id] = { x, y: correctY, w: columnWidth, h: boxBottom - correctY }
+        bottom = Math.max(bottom, boxBottom)
+        x += columnWidth + MAP_LAYOUT.stageGap
+      }
+      return {
+        nodes, edges, stageBoxes,
+        width: Math.max(640, x - MAP_LAYOUT.stageGap + 48),
+        height: Math.max(360, bottom + 88),
+      }
+    }
+
+    function MapDialog(props) {
+      const { ledger, events, focusStageId, focusNonce, onClose } = props
+      const model = React.useMemo(() => buildMapModel(ledger, events), [ledger, events])
+      const [detail, setDetail] = React.useState(null)
+      const viewportSize = () => ({
+        w: typeof window === 'undefined' ? 1200 : window.innerWidth,
+        h: typeof window === 'undefined' ? 800 : window.innerHeight,
+      })
+      const [viewport, setViewport] = React.useState(viewportSize)
+      const scrollRef = React.useRef(null)
+      const offsetX = Math.floor(viewport.w / 2)
+      const offsetY = Math.floor(viewport.h / 2)
+      const totalAttempts = ledger.stages.reduce((sum, stage) => sum + (stage.attempts?.length ?? 0), 0)
+
+      React.useEffect(() => {
+        const onResize = () => setViewport(viewportSize())
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      React.useEffect(() => {
+        const onKey = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [onClose])
+
+      React.useEffect(() => {
+        const scroller = scrollRef.current
+        if (!scroller) return undefined
+        const frame = window.requestAnimationFrame(() => {
+          const box = focusStageId === null || focusStageId === undefined ? null : model.stageBoxes[focusStageId]
+          if (!box) {
+            scroller.scrollTo({ left: 0, top: 0 })
+            return
+          }
+          const left = offsetX + box.x + box.w / 2 - scroller.clientWidth / 2
+          const top = offsetY + box.y + box.h / 2 - scroller.clientHeight / 2
+          scroller.scrollTo({ left: Math.max(0, left), top: Math.max(0, top) })
+        })
+        return () => window.cancelAnimationFrame(frame)
+      }, [focusStageId, focusNonce, model, offsetX, offsetY])
+
+      function pickNode(node) {
+        setDetail((previous) => {
+          if (!previous || previous.key !== node.key) return { key: node.key, mode: 1 }
+          if (previous.mode === 1) return { key: node.key, mode: 2 }
+          return null
+        })
+      }
+
+      const detailNode = detail ? model.nodes.find((node) => node.key === detail.key) ?? null : null
+      const bounded = detailNode && Number.isFinite(detailNode.startSeq) && Number.isFinite(detailNode.endSeq) && detailNode.endSeq >= detailNode.startSeq
+        ? events.filter((event) => Number.isFinite(event.seq) && event.seq >= detailNode.startSeq && event.seq <= detailNode.endSeq)
+        : []
+      const alignedMessages = bounded.filter((event) => isAlignedUserMessage(event) || event.type === 'assistant/message')
+        .filter((event) => String(messageText(event) ?? '').length > 0)
+      const rawMessages = bounded.filter((event) => event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'system/message')
+        .filter((event) => String(messageText(event) ?? '').trim().length > 0)
+      const isRaw = detail?.mode === 2
+      const messages = isRaw ? rawMessages : alignedMessages
+      const detailTitle = detailNode
+        ? (detailNode.kind === 'correct'
+          ? `阶段 #${detailNode.stageId} · ${detailNode.stage.name}`
+          : `阶段 #${detailNode.stageId} · 错误方案 #${detailNode.index + 1}`)
+        : ''
+
+      const nodes = model.nodes.map((node) => {
+        const mode = detail && detail.key === node.key ? detail.mode : 0
+        const active = node.stage.id === ledger.activeId && !node.stage.accepted
+        const classes = ['rdl-mapNode', node.kind === 'correct' ? 'is-correct' : 'is-wrong']
+        if (active && node.kind === 'correct') classes.push('is-current')
+        if (mode > 0) classes.push('is-open')
+        const badges = node.kind === 'correct'
+          ? [
+            badge(`阶段 #${node.stageId}`, 'rdl-kindBadge'),
+            badge(node.stage.accepted ? '正确方案' : (active ? '当前方案' : '未验收'), node.stage.accepted ? 'rdl-ok' : 'rdl-live'),
+            node.stage.pinned ? badge('★ 重点', 'rdl-pin') : null,
+          ]
+          : [
+            badge(`阶段 #${node.stageId}`, 'rdl-kindBadge'),
+            badge(`废案 #${node.index + 1}`, 'rdl-bad'),
+          ]
+        let barText = '点击展开：对话与产出'
+        if (mode === 1) barText = '已展开：用户的对话与你的产出'
+        else if (mode === 2) barText = '已展开：原版未对齐的上下文'
+        else if (node.kind === 'correct') barText = node.stage.accepted ? '已验收 · 点击展开这个阶段做了什么' : '进行中 · 点击展开这个阶段做了什么'
+        return h('button', {
+          key: node.key, type: 'button', className: classes.join(' '),
+          style: { left: node.x, top: node.y, width: node.w, height: node.h },
+          'aria-pressed': mode > 0,
+          onClick: () => pickNode(node),
+        },
+          h('div', { className: 'rdl-mapNodeTop' },
+            h('div', { className: 'rdl-mapBadges' }, ...badges),
+            h('div', { className: 'rdl-mapName' }, node.kind === 'correct' ? node.stage.name : node.title),
+            h('div', { className: 'rdl-mapReasonLabel' }, node.kind === 'correct' ? '这个阶段做了什么' : '错误原因'),
+            h('div', { className: 'rdl-mapText' }, node.reason || '（暂无可提取的概括）')),
+          h('div', { className: 'rdl-mapNodeBar' },
+            h('span', { className: `rdl-dot ${node.kind === 'correct' ? (active ? 'is-live' : 'is-ok') : 'is-error'}`.trim(), 'aria-hidden': true }),
+            h('span', { className: 'rdl-mapBarText' }, barText),
+            h('span', { className: 'rdl-mapExpand', 'aria-hidden': true }, mode > 0 ? '−' : '＋')))
+      })
+
+      const messageRows = messages.map((event, index) => h('div', {
+        key: event.seq ?? `m${index}`,
+        className: `rdl-msg${event.type === 'user/message' ? ' is-user' : ''}`,
+      },
+        h('div', { className: 'rdl-msgRole' }, isRaw ? `#${event.seq} · ${mapSpeaker(event)}` : mapSpeaker(event)),
+        h('pre', { className: 'rdl-msgText' }, String(messageText(event) ?? ''))))
+
+      const drawer = detailNode ? h('aside', { className: 'rdl-drawer', 'aria-label': '方案详情' },
+        h('div', { className: 'rdl-drawerHead' },
+          h('div', { className: 'rdl-drawerTitles' },
+            h('div', { className: 'rdl-drawerTitle' }, detailTitle),
+            h('div', { className: 'rdl-drawerMeta' },
+              Number.isFinite(detailNode.startSeq) && Number.isFinite(detailNode.endSeq)
+                ? `seq ${detailNode.startSeq}..${detailNode.endSeq} · ${messages.length} 条消息`
+                : '没有可用的原文范围')),
+          h('button', { type: 'button', className: 'rdl-drawerClose', onClick: () => setDetail(null) }, '关闭')),
+        h('div', { className: 'rdl-drawerHint' },
+          isRaw
+            ? '② 原版未对齐的上下文：append-only 原文 + seq。再点同一张卡片 → 收起。'
+            : '① 用户的对话与你的产出（已对齐视图）。再点同一张卡片 → 原版未对齐的上下文。'),
+        h('div', { className: 'rdl-drawerBody' },
+          messages.length === 0
+            ? h('div', { className: 'rdl-drawerEmpty' }, '这个范围内没有可显示的消息。')
+            : messageRows)) : null
+
+      return h('div', { className: 'rdl-mapOverlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '重做台账 · 方案地图' },
+        h('div', { className: 'rdl-mapHeader' },
+          h('span', { className: 'rdl-mapHeaderMark', 'aria-hidden': true }, '◈'),
+          h('div', { className: 'rdl-mapHeading' },
+            h('h2', { className: 'rdl-mapTitle' }, '方案地图'),
+            h('div', { className: 'rdl-mapSub' }, '每个阶段上方是正确方案、下方是被否方案；点击卡片依次展开对话摘要 → 原版上下文。')),
+          h('div', { className: 'rdl-mapHeaderRight' },
+            h('span', { className: 'rdl-mapStat' }, `阶段 ${ledger.stages.length}`),
+            h('span', { className: 'rdl-mapStat' }, `错误方案 ${totalAttempts}`),
+            h('button', { type: 'button', className: 'rdl-mapClose', onClick: onClose }, '← 返回台账'))),
+        h('div', { className: 'rdl-mapBody' },
+          h('div', { className: 'rdl-mapScroll', ref: scrollRef },
+            h('div', { className: 'rdl-mapContent', style: { width: model.width + viewport.w, height: model.height + viewport.h } },
+              h('div', { className: 'rdl-mapCanvas', style: { left: offsetX, top: offsetY, width: model.width, height: model.height } },
+                h('svg', { className: 'rdl-mapSvg', width: model.width, height: model.height, viewBox: `0 0 ${model.width} ${model.height}`, 'aria-hidden': true },
+                  model.edges.map((edge, index) => h('path', {
+                    key: `edge${index}`, className: `rdl-mapEdge${edge.kind === 'wrong' ? ' is-wrong' : ''}`, d: edge.d,
+                  }))),
+                ...nodes))),
+          h('div', { className: 'rdl-mapHint' }, '方案地图是当前台账 / 原文索引的只读视图 · Esc 返回'),
+          drawer))
+    }
+
     function apply(ctx) {
       installCardsStyle()
       const sessions = ctx.sessions ?? ctx.get?.('sessions') ?? null
@@ -443,6 +768,11 @@ window.__ModuleLoader__.load({
         const byId = React.useMemo(() => new Map(ledger.stages.map((stage) => [stage.id, stage])), [ledger.stages])
         const activeStage = byId.get(ledger.activeId) ?? ledger.stages[ledger.stages.length - 1] ?? null
         const selected = byId.get(selectedId) ?? activeStage
+        const [mapFocus, setMapFocus] = React.useState(null)
+        const openMap = React.useCallback((stageId) => {
+          setMapFocus({ stageId, nonce: Date.now() })
+        }, [])
+        const closeMap = React.useCallback(() => setMapFocus(null), [])
 
         if (!sessions) {
           return h('div', { className: 'rdl-root' },
@@ -452,7 +782,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rdl-titleWrap' },
             h('span', { className: 'rdl-glyph', 'aria-hidden': true }, '◈'),
             h('strong', { className: 'rdl-title' }, '对齐上下文')),
-          h('span', { className: 'rdl-counts' }, `surface ${surface.length} · 归档 ${checkpoints.length}`))
+          h('div', { className: 'rdl-headRight' },
+            h('span', { className: 'rdl-counts' }, `surface ${surface.length} · 归档 ${checkpoints.length}`),
+            h('button', {
+              type: 'button',
+              className: 'rdl-mapBtn',
+              disabled: ledger.stages.length === 0,
+              title: '打开方案地图（全屏）',
+              onClick: () => openMap(selected?.id ?? activeStage?.id ?? null),
+            }, '方案地图 ↗')))
         const overview = h('div', { className: 'rdl-card rdl-overview' },
           h('div', { className: 'rdl-cardTop' },
             h('div', { className: 'rdl-cardBadges' },
@@ -477,22 +815,32 @@ window.__ModuleLoader__.load({
           const withActive = { ...stage, _activeId: ledger.activeId }
           const checkpoint = checkpointTextFor(stage, checkpoints)
           const outcome = describeStageOutcome(stage, events, ledger.stages)
-          return stageCard(withActive, selected?.id === stage.id, setSelectedId, checkpoint, outcome)
+          return stageCard(withActive, selected?.id === stage.id, setSelectedId, checkpoint, outcome, openMap)
         })
         const errorFrame = h('div', { className: 'rdl-callout' },
           h('div', { className: 'rdl-calloutTitle' }, '错误框架'),
           h('div', { className: 'rdl-calloutLine' }, '原文证据优先：只把用户写下的反馈标为废案；没有写出的原因标「未判定」，不要补造。'),
           h('div', { className: 'rdl-calloutLine' }, '对齐归档是归纳，不是原文；需要精确字句时用 redo_ledger_recall 回查并对照 seq。'))
-        return h('div', { className: 'rdl-root' },
-          header,
-          overview,
-          eventWindow?.hasMore ? h('div', { className: 'rdl-empty' }, '事件窗口提示 hasMore；更早的阶段需要重新加载会话或使用 recall。') : null,
-          timeline,
-          invariants.length > 0 ? h('details', { className: 'rdl-invariants' },
-            h('summary', null, `永久硬约束（${invariants.length}）`),
-            h('ul', null,
-              invariants.map((item, index) => h('li', { key: index }, item.text)))) : null,
-          errorFrame)
+        const mapLayer = mapFocus && typeof document !== 'undefined'
+          ? ReactDOM.createPortal(h(MapDialog, {
+            ledger, events,
+            focusStageId: mapFocus.stageId,
+            focusNonce: mapFocus.nonce,
+            onClose: closeMap,
+          }), document.body)
+          : null
+        return h(React.Fragment, null,
+          h('div', { className: 'rdl-root' },
+            header,
+            overview,
+            eventWindow?.hasMore ? h('div', { className: 'rdl-empty' }, '事件窗口提示 hasMore；更早的阶段需要重新加载会话或使用 recall。') : null,
+            timeline,
+            invariants.length > 0 ? h('details', { className: 'rdl-invariants' },
+              h('summary', null, `永久硬约束（${invariants.length}）`),
+              h('ul', null,
+                invariants.map((item, index) => h('li', { key: index }, item.text)))) : null,
+            errorFrame),
+          mapLayer)
       }
 
       ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
