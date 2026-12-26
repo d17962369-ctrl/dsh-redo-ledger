@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   activeStageOf,
+  applyCommandEvent,
   applyLedgerCommand,
   createLedgerState,
   foldLedgerFromEvents,
@@ -220,4 +221,65 @@ test('invariants are stored verbatim, shown, deduplicated, and survive fold', ()
     { seq: 3, type: 'command/run', data: { name: 'redo-ledger', args: ' invariant 不得丢失已确认订单' } },
   ])
   assert.deepEqual(folded.invariants, [{ text: '不得丢失已确认订单' }])
+})
+
+test('default-on ledger: first real user message opens stage #1 without a command', () => {
+  const state = foldLedgerFromEvents([
+    { seq: 4, type: 'user/message', data: { role: 'user', source: { kind: 'user' } } },
+    { seq: 5, type: 'assistant/message', data: {} },
+  ])
+
+  assert.equal(state.stages.length, 1)
+  assert.equal(state.activeId, 1)
+  assert.equal(activeStageOf(state).name, '当前阶段')
+  assert.equal(activeStageOf(state).startSeq, 4)
+  assert.equal(activeStageOf(state).autoStarted, true)
+})
+
+test('default-on ledger: check and redo work on the automatic stage', () => {
+  const state = foldLedgerFromEvents([
+    { seq: 4, type: 'user/message', data: { source: { kind: 'user' } } },
+    { seq: 7, type: 'command/run', data: { name: 'redo-ledger', args: ' check 可回退' } },
+    { seq: 9, type: 'command/run', data: { name: 'redo-ledger', args: ' redo 只改了措辞' } },
+  ])
+  const stage = activeStageOf(state)
+  assert.equal(stage.id, 1)
+  assert.equal(stage.checks[0].text, '可回退')
+  assert.deepEqual(stage.attempts, [{ feedback: '只改了措辞', startSeq: 9 }])
+  assert.equal(stage.startSeq, 4)
+})
+
+test('default-on ledger: a later stage command names the untouched automatic stage', () => {
+  const state = foldLedgerFromEvents([
+    { seq: 4, type: 'user/message', data: { source: { kind: 'user' } } },
+    { seq: 8, type: 'command/run', data: { name: 'redo-ledger', args: ' stage 接口设计' } },
+  ])
+  const stage = activeStageOf(state)
+  assert.equal(state.stages.length, 1)
+  assert.equal(stage.name, '接口设计')
+  assert.equal(stage.autoStarted, false)
+  assert.equal(stage.startSeq, 4)
+
+  const viaState = foldLedgerFromEvents([{ seq: 4, type: 'user/message', data: { source: { kind: 'user' } } }])
+  const viaApply = applyCommandEvent(viaState, ' stage 接口设计', 8)
+  assert.equal(viaApply.ok, true)
+  assert.equal(viaApply.action, undefined)
+  assert.equal(activeStageOf(viaState).name, '接口设计')
+  assert.equal(activeStageOf(viaState).startSeq, 4)
+})
+
+test('default-on ledger does not invent a stage from context events or before an explicit stage', () => {
+  const contextOnly = foldLedgerFromEvents([
+    { seq: 1, type: 'user/message', data: { source: { kind: 'runtime-context' } } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'time-context' } } },
+  ])
+  assert.equal(contextOnly.stages.length, 0)
+
+  const explicitFirst = foldLedgerFromEvents([
+    { seq: 1, type: 'command/run', data: { name: 'redo-ledger', args: ' stage 先立阶段' } },
+    { seq: 3, type: 'user/message', data: { source: { kind: 'user' } } },
+  ])
+  assert.equal(activeStageOf(explicitFirst).name, '先立阶段')
+  assert.equal(activeStageOf(explicitFirst).startSeq, 1)
+  assert.equal(activeStageOf(explicitFirst).autoStarted, undefined)
 })

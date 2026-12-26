@@ -11,8 +11,10 @@ export const COMMAND_NAME = 'redo-ledger'
 export const HELP_TEXT = [
   'redo-ledger · 长任务重做台账',
   '',
+  '默认开启：本会话出现第一条用户消息后，自动建立阶段 #1「当前阶段」，不需要先发 /redo-ledger stage。',
+  '已有阶段之前，直接发 /redo-ledger redo [反馈]、check 等命令即可使用这个默认阶段。',
   '/redo-ledger status                 查看阶段、清单和废案',
-  '/redo-ledger stage <阶段名>          开始一个新阶段',
+  '/redo-ledger stage <阶段名>          给尚未命名的自动阶段命名；已验收后开始新阶段',
   '/redo-ledger check <验收要求>        给当前阶段添加一条可判定的验收项',
   '/redo-ledger tick <序号>             勾选验收项',
   '/redo-ledger untick <序号>           取消勾选',
@@ -58,6 +60,24 @@ function startStage(state, name) {
   state.stages.push(stage)
   state.activeId = stage.id
   return stage
+}
+
+/**
+ * A session starts its ledger by default. The implicit stage begins at the
+ * first real user message, but only when that message comes before the first
+ * redo-ledger command. A session that explicitly starts with `/stage` keeps
+ * the original boundary semantics (the command seq is the start).
+ */
+function autoStartUserEvent(events) {
+  const firstUser = events.find((event) =>
+    event?.type === 'user/message'
+    && Number.isFinite(event.seq)
+    && event.data?.source?.kind === 'user')
+  if (firstUser === undefined) return undefined
+  const firstCommand = events.find((event) =>
+    event?.type === 'command/run' && event.data?.name === COMMAND_NAME)
+  if (firstCommand !== undefined && firstCommand.seq < firstUser.seq) return undefined
+  return firstUser
 }
 
 function ensureActive(state) {
@@ -152,6 +172,11 @@ export function applyLedgerCommand(state, rawInput) {
       if (!name) return fail('用法：/redo-ledger stage <阶段名>')
       const active = activeStageOf(state)
       if (active !== null && !active.accepted) {
+        if (active.autoStarted && active.attempts.length === 0 && active.checks.length === 0) {
+          active.name = name
+          active.autoStarted = false
+          return ok(`已把自动开启的默认阶段 #${active.id} 命名为「${name}」，并沿用从本会话第一条用户消息开始的记录。`)
+        }
         return fail(
           `当前阶段 #${active.id}「${active.name}」还没验收。`
           + '先 /redo-ledger accept [备注] 验收，或继续当前阶段。',
@@ -316,6 +341,12 @@ export function applyCommandEvent(state, rawInput, eventSeq) {
  */
 export function foldLedgerFromEvents(events) {
   const state = createLedgerState()
+  const autoUser = autoStartUserEvent(events)
+  if (autoUser !== undefined) {
+    const stage = startStage(state, '当前阶段')
+    stage.startSeq = autoUser.seq
+    stage.autoStarted = true
+  }
   for (const event of events) {
     if (event?.type !== 'command/run') continue
     if (event.data?.name !== COMMAND_NAME) continue

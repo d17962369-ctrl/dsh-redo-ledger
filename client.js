@@ -115,7 +115,13 @@ window.__ModuleLoader__.load({
         case 'stage': {
           if (!argument) return
           const active = activeOf(state)
-          if (active !== null && !active.accepted) return
+          if (active !== null && !active.accepted) {
+            if (active.autoStarted && active.attempts.length === 0 && active.checks.length === 0) {
+              active.name = argument
+              active.autoStarted = false
+            }
+            return
+          }
           const stage = startStage(state, argument)
           if (Number.isFinite(seq)) stage.startSeq = seq
           return
@@ -174,6 +180,17 @@ window.__ModuleLoader__.load({
 
     function foldLedger(events) {
       const state = newLedger()
+      const firstUser = events.find((event) =>
+        event?.type === 'user/message'
+        && Number.isFinite(event.seq)
+        && event.data?.source?.kind === 'user')
+      const firstCommand = events.find((event) =>
+        event?.type === 'command/run' && event.data?.name === 'redo-ledger')
+      if (firstUser && (!firstCommand || !(firstCommand.seq < firstUser.seq))) {
+        const stage = startStage(state, '当前阶段')
+        stage.startSeq = firstUser.seq
+        stage.autoStarted = true
+      }
       for (const event of events) {
         if (event.type === 'command/run' && event.data?.name === 'redo-ledger') {
           applyLedgerInput(state, event.data.args ?? '', event.seq)
