@@ -361,6 +361,7 @@ window.__ModuleLoader__.load({
 .rdl-mapSvg { position:absolute; top:0; left:0; overflow:visible; pointer-events:none; }
 .rdl-mapEdge { fill:none; stroke:var(--dsw-alias-label-tertiary); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .rdl-mapEdge.is-wrong { stroke:color-mix(in srgb,var(--dsw-alias-state-error-primary) 67%,var(--dsw-alias-label-tertiary)); stroke-width:1.25; stroke-dasharray:3 3; opacity:.76; }
+.rdl-mapEdge.is-trail { stroke:color-mix(in srgb,var(--dsw-alias-state-business-primary) 58%,var(--dsw-alias-label-tertiary)); stroke-width:1.5; opacity:.9; }
 .rdl-mapNode { position:absolute; box-sizing:border-box; display:flex; flex-direction:column; padding:0; overflow:hidden; text-align:left; color:var(--dsw-alias-label-primary); font:inherit; cursor:pointer; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-1); }
 .rdl-mapNode:hover { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l2)); }
 .rdl-mapNode.is-correct { border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 56%,var(--dsw-alias-border-l2)); }
@@ -529,22 +530,26 @@ window.__ModuleLoader__.load({
       return kind && kind !== 'user' ? `USER · ${kind}` : 'USER'
     }
 
-    function mapPath(from, to, kind) {
-      if (kind === 'wrong') {
-        const x1 = from.x + from.w / 2
-        const y1 = from.y
-        const x2 = to.x + to.w / 2
-        const y2 = to.y + to.h
-        // 同一阶段的废案用垂直分支汇入水平总线，再从正中垂直进入正确方案。
-        // 直角折线（而不是斜曲线）让同阶段连线与跨阶段的竖直连线垂直。
-        const busY = Math.round((y1 + y2) / 2)
-        return `M ${x1} ${y1} V ${busY} H ${x2} V ${y2}`
+    function mapPath(from, to) {
+      const fromX = from.x + from.w / 2
+      const toX = to.x + to.w / 2
+      if (from.kind === 'wrong' && to.kind === 'wrong' && from.stageId === to.stageId) {
+        // 同阶段相邻两次被否方案：从右缘到下一张左缘，水平向右。
+        const y = from.y + from.h / 2
+        return `M ${from.x + from.w} ${y} H ${to.x}`
       }
-      const x = from.x + from.w / 2
-      const y1 = from.y + from.h
-      const y2 = to.y
-      // 各阶段自上而下居中排列：相邻正确方案共用同一条 x 轴，连线为竖直线。
-      return `M ${x} ${y1} L ${x} ${y2}`
+      if (from.kind === 'wrong' && to.kind === 'correct') {
+        // 最后一次被否方案回到本阶段最终方案：走水平总线再竖直进入底部。
+        const busY = Math.round((from.y + to.y + to.h) / 2)
+        return `M ${fromX} ${from.y} V ${busY} H ${toX} V ${to.y + to.h}`
+      }
+      if (from.kind === 'correct' && to.kind === 'wrong') {
+        // 本阶段最终方案走到下一阶段的第一次尝试：在阶段间隔中横移，再竖直下行。
+        const busY = Math.round((from.y + from.h + to.y) / 2)
+        return `M ${fromX} ${from.y + from.h} V ${busY} H ${toX} V ${to.y}`
+      }
+      // 没有废案的相邻阶段：两个正确方案仍用同一条竖直中线相连。
+      return `M ${fromX} ${from.y + from.h} L ${fromX} ${to.y}`
     }
 
     function buildMapModel(ledger, events) {
@@ -552,6 +557,7 @@ window.__ModuleLoader__.load({
       const lastSeq = events.reduce((max, event) => Number.isFinite(event.seq) ? Math.max(max, event.seq) : max, 0)
       const nodes = []
       const edges = []
+      const trailNodes = []
       const stageBoxes = {}
       const columnWidths = stages.map((stage) => {
         const count = stage.attempts?.length ?? 0
@@ -560,7 +566,6 @@ window.__ModuleLoader__.load({
       })
       const width = Math.max(640, Math.max(0, ...columnWidths) + 128)
       const centerX = width / 2
-      let previousCorrect = null
       let y = MAP_LAYOUT.top
       for (let stageIndex = 0; stageIndex < stages.length; stageIndex += 1) {
         const stage = stages[stageIndex]
@@ -598,16 +603,26 @@ window.__ModuleLoader__.load({
             reason: attempts[attemptIndex].feedback || '（未填写反馈）',
           }
           nodes.push(wrong)
-          edges.push({ kind: 'wrong', from: wrong, to: correct, d: mapPath(wrong, correct, 'wrong') })
+          trailNodes.push(wrong)
         }
-        if (previousCorrect) edges.push({ kind: 'main', from: previousCorrect, to: correct, d: mapPath(previousCorrect, correct, 'main') })
-        previousCorrect = correct
+        // 轨迹顺序 = 该阶段每一次被用户否决的尝试（按 #1、#2、...），
+        // 再走到该阶段验收/当前方案；随后才是下一阶段的第一次尝试。
+        trailNodes.push(correct)
         const boxBottom = count > 0 ? wrongY + MAP_LAYOUT.wrongH : correctY + MAP_LAYOUT.correctH
         stageBoxes[stage.id] = { x: centerX - columnWidth / 2, y: correctY, w: columnWidth, h: boxBottom - correctY }
         y = boxBottom + MAP_LAYOUT.stageGap
       }
+      for (let index = 0; index < trailNodes.length; index += 1) {
+        trailNodes[index].trailIndex = index
+        trailNodes[index].trailNo = index + 1
+      }
+      for (let index = 1; index < trailNodes.length; index += 1) {
+        const from = trailNodes[index - 1]
+        const to = trailNodes[index]
+        edges.push({ kind: 'trail', from, to, d: mapPath(from, to) })
+      }
       return {
-        nodes, edges, stageBoxes,
+        nodes, edges, stageBoxes, trailLength: trailNodes.length,
         width,
         height: Math.max(360, y - MAP_LAYOUT.stageGap + 88),
       }
@@ -726,9 +741,9 @@ window.__ModuleLoader__.load({
       const isRaw = detail?.mode === 2
       const messages = isRaw ? rawMessages : alignedMessages
       const detailTitle = detailNode
-        ? (detailNode.kind === 'correct'
+        ? `轨迹 #${detailNode.trailNo} · ${(detailNode.kind === 'correct'
           ? `阶段 #${detailNode.stageId} · ${detailNode.stage.name}`
-          : `阶段 #${detailNode.stageId} · 错误方案 #${detailNode.index + 1}`)
+          : `阶段 #${detailNode.stageId} · 错误方案 #${detailNode.index + 1}`)}`
         : ''
 
       const nodes = model.nodes.map((node) => {
@@ -739,11 +754,13 @@ window.__ModuleLoader__.load({
         if (mode > 0) classes.push('is-open')
         const badges = node.kind === 'correct'
           ? [
+            badge(`轨迹 #${node.trailNo}`, 'rdl-kindBadge'),
             badge(`阶段 #${node.stageId}`, 'rdl-kindBadge'),
             badge(node.stage.accepted ? '正确方案' : (active ? '当前方案' : '未验收'), node.stage.accepted ? 'rdl-ok' : 'rdl-live'),
             node.stage.pinned ? badge('★ 重点', 'rdl-pin') : null,
           ]
           : [
+            badge(`轨迹 #${node.trailNo}`, 'rdl-kindBadge'),
             badge(`阶段 #${node.stageId}`, 'rdl-kindBadge'),
             badge(`废案 #${node.index + 1}`, 'rdl-bad'),
           ]
@@ -798,7 +815,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'rdl-mapHeaderMark', 'aria-hidden': true }, '◈'),
           h('div', { className: 'rdl-mapHeading' },
             h('h2', { className: 'rdl-mapTitle' }, '方案地图'),
-            h('div', { className: 'rdl-mapSub' }, '每个阶段上方是正确方案、下方是被否方案；点击卡片依次展开对话摘要 → 原版上下文。')),
+            h('div', { className: 'rdl-mapSub' }, '每阶段上方是正确/当前方案、下方是被否方案；所有方案按轨迹 #1 → #N 的顺序首尾连线。点击卡片依次展开对话摘要 → 原版上下文。')),
           h('button', {
             type: 'button',
             className: 'rdl-mapClose',
@@ -807,6 +824,7 @@ window.__ModuleLoader__.load({
           }, '← 返回台账'),
           h('div', { className: 'rdl-mapHeaderRight' },
             h('span', { className: 'rdl-mapStat' }, `阶段 ${ledger.stages.length}`),
+            h('span', { className: 'rdl-mapStat' }, `轨迹 ${model.trailLength}`),
             h('span', { className: 'rdl-mapStat' }, `错误方案 ${totalAttempts}`))),
         h('div', { className: 'rdl-mapBody' },
           h('div', { className: `rdl-mapScroll${dragging ? ' is-dragging' : ''}`, ref: scrollRef },
@@ -814,7 +832,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rdl-mapCanvas', style: { left: offsetX, top: offsetY, width: model.width, height: model.height } },
                 h('svg', { className: 'rdl-mapSvg', width: model.width, height: model.height, viewBox: `0 0 ${model.width} ${model.height}`, 'aria-hidden': true },
                   model.edges.map((edge, index) => h('path', {
-                    key: `edge${index}`, className: `rdl-mapEdge${edge.kind === 'wrong' ? ' is-wrong' : ''}`, d: edge.d,
+                    key: `edge${index}`, className: `rdl-mapEdge${edge.kind === 'wrong' ? ' is-wrong' : edge.kind === 'trail' ? ' is-trail' : ''}`, d: edge.d,
                   }))),
                 ...nodes))),
           h('div', { className: 'rdl-mapHint' }, '方案地图是当前台账 / 原文索引的只读视图 · 空白处按住拖动平移 · Esc 返回'),
